@@ -26,6 +26,36 @@ class RelayTests(unittest.TestCase):
     def test_invalid_zip_rejected(self):
         self.assertFalse(relay.valid_pptx(b"not-a-pptx"))
 
+    def test_runtime_config_rejects_invalid_upload_limits(self):
+        old_max, old_chunk = relay.MAX_UPLOAD, relay.CHUNK_SIZE
+        try:
+            relay.MAX_UPLOAD, relay.CHUNK_SIZE = 100, 101
+            with self.assertRaisesRegex(RuntimeError, "upload size"):
+                relay.validate_runtime_config()
+        finally:
+            relay.MAX_UPLOAD, relay.CHUNK_SIZE = old_max, old_chunk
+
+    def test_production_requires_separate_long_tokens(self):
+        old_env, old_user, old_worker = relay.RELAY_ENV, relay.USER_TOKEN, relay.WORKER_TOKEN
+        try:
+            relay.RELAY_ENV = "production"
+            relay.USER_TOKEN = "x" * 40
+            relay.WORKER_TOKEN = "x" * 40
+            with self.assertRaisesRegex(RuntimeError, "must be different"):
+                relay.validate_runtime_config()
+            relay.WORKER_TOKEN = "short"
+            with self.assertRaisesRegex(RuntimeError, "at least 32"):
+                relay.validate_runtime_config()
+        finally:
+            relay.RELAY_ENV, relay.USER_TOKEN, relay.WORKER_TOKEN = old_env, old_user, old_worker
+
+    def test_health_and_readiness_routes_are_separate(self):
+        paths = {route.path for route in relay.app.routes}
+        self.assertIn("/health", paths)
+        self.assertIn("/ready", paths)
+        self.assertEqual(relay.health()["status"], "ok")
+        self.assertEqual(relay.readiness()["status"], "ready")
+
     def test_database_initializes(self):
         with relay.connect() as conn:
             row = conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='jobs'").fetchone()

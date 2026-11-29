@@ -9,6 +9,10 @@ This is the first runnable relay prototype for the ChatGPT-to-Windows workflow. 
 - `Dockerfile`: container definition for the relay API.
 
 ## Relay configuration
+
+Set `RELAY_ENV=production` in the hosting environment after configuring two distinct random bearer tokens, each at least 32 characters. Production startup fails closed when either token is missing/short, both tokens match, upload/chunk limits are invalid, or concurrency/lease limits are non-positive. Development remains the default for local setup.
+
+Use `GET /health` as a liveness probe only. Use `GET /ready` as the deployment readiness probe; it checks runtime configuration, database connectivity and local-storage writability without returning secrets or filesystem paths. For S3, readiness validates configuration and database access but does not replace a provider-specific bucket connectivity test.
 Copy `.env.example` to a protected environment configuration and generate two different random secrets (at least 32 bytes each):
 - `RELAY_USER_TOKEN`: ChatGPT Action/user access.
 - `RELAY_WORKER_TOKEN`: Windows worker only.

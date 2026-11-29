@@ -27,6 +27,7 @@ MAX_UPLOAD = int(os.environ.get("RELAY_MAX_UPLOAD_BYTES", "524288000"))
 MAX_ACTIVE = int(os.environ.get("RELAY_MAX_ACTIVE_JOBS", "2"))
 CHUNK_SIZE = int(os.environ.get("RELAY_UPLOAD_CHUNK_BYTES", str(8 * 1024 * 1024)))
 STORAGE_BACKEND = os.environ.get("RELAY_STORAGE_BACKEND", "local").lower()
+RELAY_ENV = os.environ.get("RELAY_ENV", "development").strip().lower()
 if STORAGE_BACKEND == "s3":
     STORAGE = S3PrivateStorage(
         bucket=os.environ["RELAY_S3_BUCKET"],
@@ -43,6 +44,31 @@ LEASE_SECONDS = int(os.environ.get("RELAY_JOB_LEASE_SECONDS", "180"))
 ID_RE = re.compile(r"^[a-f0-9-]{36}$")
 
 app = FastAPI(title="Interactive Lesson Video Cloud Relay", version="0.1.0")
+
+
+def validate_runtime_config():
+    """Fail closed on unsafe or unusable runtime settings."""
+    if RELAY_ENV not in ("development", "test", "production"):
+        raise RuntimeError("RELAY_ENV must be development, test or production")
+    if MAX_UPLOAD <= 0 or CHUNK_SIZE <= 0 or CHUNK_SIZE > MAX_UPLOAD:
+        raise RuntimeError("upload size and chunk size configuration is invalid")
+    if MAX_ACTIVE <= 0 or LEASE_SECONDS <= 0:
+        raise RuntimeError("job concurrency and lease configuration must be positive")
+    if STORAGE_BACKEND not in ("local", "s3"):
+        raise RuntimeError("unsupported storage backend")
+    if RELAY_ENV == "production":
+        if len(USER_TOKEN) < 32 or len(WORKER_TOKEN) < 32:
+            raise RuntimeError("production user and worker tokens must each contain at least 32 characters")
+        if hmac.compare_digest(USER_TOKEN, WORKER_TOKEN):
+            raise RuntimeError("production user and worker tokens must be different")
+        if STORAGE_BACKEND == "s3" and not getattr(STORAGE, "bucket", ""):
+            raise RuntimeError("production S3 storage requires a bucket")
+    return True
+
+
+@app.on_event("startup")
+def enforce_runtime_config():
+    validate_runtime_config()
 
 class CreateJob(BaseModel):
     filename: str = Field(pattern=r"^[^/\\]+\.pptx$", max_length=180)
@@ -123,7 +149,24 @@ def attachment_header(filename: str):
 
 @app.get("/health")
 def health():
+    """Liveness only: confirms the process can answer HTTP requests."""
     return {"status": "ok", "service": "video-cloud-relay"}
+
+
+@app.get("/ready")
+def readiness():
+    """Readiness check for deployment probes; never exposes secrets or paths."""
+    try:
+        validate_runtime_config()
+        with connect() as c:
+            c.execute("SELECT 1").fetchone()
+        if STORAGE_BACKEND == "local":
+            root = getattr(STORAGE, "root", None)
+            if root is None or not root.is_dir() or not os.access(root, os.W_OK):
+                raise RuntimeError("local storage is unavailable")
+    except Exception:
+        raise HTTPException(503, "service_not_ready")
+    return {"status": "ready", "service": "video-cloud-relay"}
 
 @app.post("/v1/jobs", status_code=201)
 def create_job(body: CreateJob, authorization: str | None = Header(default=None)):
