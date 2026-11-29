@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Experimental authenticated loopback adapter for the V2.6 PowerShell runner."""
-import json, os, re, secrets, sqlite3, subprocess, threading, uuid, zipfile, hashlib, io, shutil
+import json, os, re, secrets, sqlite3, subprocess, threading, uuid, zipfile, hashlib, io, shutil, tempfile
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -13,6 +13,7 @@ TOKEN = os.environ.get("VIDEO_BRIDGE_TOKEN", "")
 PORT = int(os.environ.get("VIDEO_BRIDGE_PORT", "8765"))
 DB_PATH = Path(os.environ.get("VIDEO_BRIDGE_DB", WORK / "bridge_jobs.sqlite3")).resolve()
 MAX_UPLOAD = 500 * 1024 * 1024
+UPLOAD_CHUNK_SIZE = 1024 * 1024
 MAX_ACTIVE_JOBS = 2
 RUNNER_TIMEOUT_SECONDS = int(os.environ.get('VIDEO_BRIDGE_TIMEOUT_SECONDS', '7200'))
 JOBS = {}
@@ -22,7 +23,42 @@ def db_connect():
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(DB_PATH, timeout=15)
     conn.execute("CREATE TABLE IF NOT EXISTS jobs (job_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at TEXT NOT NULL)")
+    conn.execute("""CREATE TABLE IF NOT EXISTS uploads (
+        idempotency_key TEXT PRIMARY KEY, upload_id TEXT NOT NULL,
+        sha256 TEXT NOT NULL, filename TEXT NOT NULL, size_bytes INTEGER NOT NULL
+    )""")
     return conn
+
+
+def store_upload_file(source_path, filename, size_bytes, sha256_hex, idempotency_key):
+    """Atomically store one upload per key; repeated identical uploads reuse the ID."""
+    key = idempotency_key or ("legacy:" + uuid.uuid4().hex)
+    if not re.fullmatch(r"[A-Za-z0-9._:-]{1,160}", key):
+        raise ValueError("invalid_upload_idempotency_key")
+    with db_connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT upload_id,sha256,filename,size_bytes FROM uploads WHERE idempotency_key=?",
+            (key,)
+        ).fetchone()
+        if row:
+            if row[1] != sha256_hex or row[2] != filename or row[3] != size_bytes:
+                raise ValueError("upload_idempotency_key_reused_with_different_file")
+            return row[0], False
+        upload_id = str(uuid.uuid4())
+        folder = WORK / "uploads" / upload_id
+        folder.mkdir(parents=True, exist_ok=False)
+        target = folder / filename
+        try:
+            os.replace(source_path, target)
+            conn.execute(
+                "INSERT INTO uploads(idempotency_key,upload_id,sha256,filename,size_bytes) VALUES(?,?,?,?,?)",
+                (key, upload_id, sha256_hex, filename, size_bytes)
+            )
+        except Exception:
+            shutil.rmtree(folder, ignore_errors=True)
+            raise
+        return upload_id, True
 
 def persist_job(job):
     payload = json.dumps(job, ensure_ascii=False)
@@ -238,27 +274,52 @@ class API(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         try:
             if path == "/v1/uploads":
-                filename = unquote(parse_qs(urlparse(self.path).query).get("filename", [""])[0])
+                query = parse_qs(urlparse(self.path).query)
+                filename = unquote(query.get("filename", [""])[0])
+                idempotency_key = query.get("idempotency_key", [""])[0]
                 size = int(self.headers.get("Content-Length", "0"))
                 if Path(filename).name != filename or not filename.lower().endswith(".pptx"):
                     return self.reply(400, {"error": "filename_must_be_plain_pptx_basename"})
                 if size <= 0 or size > MAX_UPLOAD:
                     return self.reply(413, {"error": "invalid_upload_size"})
-                raw = self.rfile.read(size)
-                if len(raw) != size or not raw.startswith(b"PK"):
-                    return self.reply(400, {"error": "invalid_pptx_payload"})
+
+                staging = WORK / "upload-staging"
+                staging.mkdir(parents=True, exist_ok=True)
+                fd, temp_name = tempfile.mkstemp(prefix="pptx-upload-", suffix=".tmp", dir=str(staging))
+                temp_path = Path(temp_name)
+                digest = hashlib.sha256()
+                remaining = size
                 try:
-                    with zipfile.ZipFile(io.BytesIO(raw)) as archive:
-                        if "ppt/presentation.xml" not in archive.namelist() or archive.testzip() is not None:
-                            return self.reply(400, {"error": "pptx_package_invalid"})
-                except (zipfile.BadZipFile, OSError):
-                    return self.reply(400, {"error": "pptx_package_invalid"})
-                upload_id = str(uuid.uuid4())
-                folder = WORK / "uploads" / upload_id
-                folder.mkdir(parents=True, exist_ok=False)
-                target = folder / filename
-                target.write_bytes(raw)
-                return self.reply(201, {"upload_id": upload_id, "filename": filename, "bytes": size, "sha256": hashlib.sha256(raw).hexdigest()})
+                    with os.fdopen(fd, "wb") as target:
+                        while remaining:
+                            block = self.rfile.read(min(UPLOAD_CHUNK_SIZE, remaining))
+                            if not block:
+                                raise ValueError("upload_body_truncated")
+                            target.write(block)
+                            digest.update(block)
+                            remaining -= len(block)
+                        target.flush()
+                        os.fsync(target.fileno())
+
+                    try:
+                        with zipfile.ZipFile(temp_path) as archive:
+                            if "ppt/presentation.xml" not in archive.namelist() or archive.testzip() is not None:
+                                return self.reply(400, {"error": "pptx_package_invalid"})
+                    except (zipfile.BadZipFile, OSError):
+                        return self.reply(400, {"error": "pptx_package_invalid"})
+
+                    sha256_hex = digest.hexdigest()
+                    upload_id, created = store_upload_file(
+                        temp_path, filename, size, sha256_hex, idempotency_key
+                    )
+                    return self.reply(201 if created else 200, {
+                        "upload_id": upload_id, "filename": filename,
+                        "bytes": size, "sha256": sha256_hex, "reused": not created
+                    })
+                finally:
+                    if temp_path.exists():
+                        temp_path.unlink()
+
 
             data = self.read_json()
             if path == "/v1/jobs/prepare":
