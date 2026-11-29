@@ -21,6 +21,10 @@ class LocalPrivateStorage:
             raise ValueError("storage key escapes root")
         return target
 
+    def path(self, key: str) -> Path:
+        """Compatibility alias for existing local-storage callers."""
+        return self._path(key)
+
     def put_bytes(self, key: str, data: bytes):
         return self.put_fileobj(key, __import__("io").BytesIO(data))
 
