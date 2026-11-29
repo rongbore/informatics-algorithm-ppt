@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Experimental authenticated loopback adapter for the V2.6 PowerShell runner."""
 import json, os, re, secrets, sqlite3, subprocess, threading, uuid, zipfile, hashlib, io, shutil, tempfile
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -19,15 +20,29 @@ RUNNER_TIMEOUT_SECONDS = int(os.environ.get('VIDEO_BRIDGE_TIMEOUT_SECONDS', '720
 JOBS = {}
 LOCK = threading.Lock()
 
+@contextmanager
 def db_connect():
+    """Yield a transaction-scoped SQLite connection and always close its file handle.
+
+    sqlite3.Connection's built-in context manager commits/rolls back, but does
+    not close the connection. On Windows that leaves the database locked and
+    prevents TemporaryDirectory cleanup or workspace replacement.
+    """
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(DB_PATH, timeout=15)
-    conn.execute("CREATE TABLE IF NOT EXISTS jobs (job_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at TEXT NOT NULL)")
-    conn.execute("""CREATE TABLE IF NOT EXISTS uploads (
-        idempotency_key TEXT PRIMARY KEY, upload_id TEXT NOT NULL,
-        sha256 TEXT NOT NULL, filename TEXT NOT NULL, size_bytes INTEGER NOT NULL
-    )""")
-    return conn
+    try:
+        conn.execute("CREATE TABLE IF NOT EXISTS jobs (job_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at TEXT NOT NULL)")
+        conn.execute("""CREATE TABLE IF NOT EXISTS uploads (
+            idempotency_key TEXT PRIMARY KEY, upload_id TEXT NOT NULL,
+            sha256 TEXT NOT NULL, filename TEXT NOT NULL, size_bytes INTEGER NOT NULL
+        )""")
+        yield conn
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
 
 def store_upload_file(source_path, filename, size_bytes, sha256_hex, idempotency_key):

@@ -62,6 +62,23 @@ class BridgeSafetyTests(unittest.TestCase):
         self.assertIn("CREATE TABLE IF NOT EXISTS jobs", source)
         self.assertIn("JOBS.update(load_jobs())", source)
 
+    def test_database_file_handle_is_closed_after_transaction(self):
+        import os
+        import tempfile
+        old_db = bridge.DB_PATH
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                bridge.DB_PATH = Path(tmp) / "jobs.sqlite3"
+                with bridge.db_connect() as conn:
+                    conn.execute("SELECT 1")
+                moved = Path(tmp) / "jobs-renamed.sqlite3"
+                # Windows refuses to rename a SQLite database while a live
+                # connection still holds the file open.
+                os.replace(bridge.DB_PATH, moved)
+                self.assertTrue(moved.is_file())
+        finally:
+            bridge.DB_PATH = old_db
+
 
     def test_upload_uses_pptx_zip_package_validation(self):
         source = MODULE.read_text(encoding="utf-8")
