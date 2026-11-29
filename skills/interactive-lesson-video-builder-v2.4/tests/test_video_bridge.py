@@ -31,7 +31,7 @@ class BridgeSafetyTests(unittest.TestCase):
 
     def test_private_filesystem_paths_are_not_returned(self):
         source = MODULE.read_text(encoding="utf-8")
-        self.assertIn('("source_pptx", "job_root")', source)
+        self.assertIn('("source_pptx", "job_root", "idempotency_key", "request_sha256")', source)
         self.assertIn("self.public_job(job)", source)
 
     def test_only_completed_render_jobs_expose_artifacts(self):
@@ -124,7 +124,7 @@ class BridgeSafetyTests(unittest.TestCase):
 
     def test_prepare_and_render_routes_check_idempotency_before_starting_runner(self):
         source = MODULE.read_text(encoding="utf-8")
-        self.assertGreaterEqual(source.count("find_job_by_idempotency_key(idempotency_key)"), 2)
+        self.assertGreaterEqual(source.count("find_job_by_idempotency_key(idempotency_key, request_sha256)"), 2)
         self.assertGreaterEqual(source.count("register_idempotent_job(job)"), 2)
 
 
