@@ -14,8 +14,8 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, Header, HTTPException, Request
-from fastapi.responses import FileResponse
-from storage import LocalPrivateStorage
+from fastapi.responses import StreamingResponse
+from storage import LocalPrivateStorage, S3PrivateStorage
 from pydantic import BaseModel, Field
 
 DATA = Path(os.environ.get("RELAY_DATA_DIR", "./relay-data")).resolve()
@@ -25,7 +25,18 @@ WORKER_TOKEN = os.environ.get("RELAY_WORKER_TOKEN", "")
 MAX_UPLOAD = int(os.environ.get("RELAY_MAX_UPLOAD_BYTES", "524288000"))
 MAX_ACTIVE = int(os.environ.get("RELAY_MAX_ACTIVE_JOBS", "2"))
 CHUNK_SIZE = int(os.environ.get("RELAY_UPLOAD_CHUNK_BYTES", str(8 * 1024 * 1024)))
-STORAGE = LocalPrivateStorage(DATA / "private-objects")
+STORAGE_BACKEND = os.environ.get("RELAY_STORAGE_BACKEND", "local").lower()
+if STORAGE_BACKEND == "s3":
+    STORAGE = S3PrivateStorage(
+        bucket=os.environ["RELAY_S3_BUCKET"],
+        endpoint_url=os.environ.get("RELAY_S3_ENDPOINT_URL") or None,
+        region=os.environ.get("RELAY_S3_REGION") or None,
+        prefix=os.environ.get("RELAY_S3_PREFIX", "video-lessons"),
+    )
+elif STORAGE_BACKEND == "local":
+    STORAGE = LocalPrivateStorage(DATA / "private-objects")
+else:
+    raise RuntimeError("RELAY_STORAGE_BACKEND must be local or s3")
 STAGING = DATA / "upload-staging"
 LEASE_SECONDS = int(os.environ.get("RELAY_JOB_LEASE_SECONDS", "180"))
 ID_RE = re.compile(r"^[a-f0-9-]{36}$")
@@ -281,9 +292,10 @@ def worker_source(job_id: str, lease_id: str, worker_id: str, authorization: str
     worker_auth(authorization)
     with connect() as c:
         row = worker_job(c, job_id, lease_id, worker_id)
-    return FileResponse(STORAGE.get_path(f"{job_id}/source.pptx"),
-                        media_type="application/vnd.openxmlformats-officedocument.presentationml.presentation",
-                        filename=row["filename"])
+    reader = STORAGE.open_reader(f"{job_id}/source.pptx")
+    return StreamingResponse(reader,
+        media_type="application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        headers={"Content-Disposition": f'attachment; filename="{row["filename"]}"'})
 
 @app.post("/v1/worker/jobs/{job_id}/heartbeat")
 def heartbeat(job_id: str, lease_id: str, worker_id: str, progress: int = 0, message: str = "",
@@ -393,5 +405,6 @@ def get_artifact(job_id: str, authorization: str | None = Header(default=None)):
         raise HTTPException(404, "job_not_found")
     if row["status"] != "DELIVERABLE_READY" or not row["artifact_name"]:
         raise HTTPException(409, "artifacts_not_ready")
-    path = STORAGE.get_path(f"{job_id}/{row['artifact_name']}")
-    return FileResponse(path, media_type="application/zip", filename=f"video-job-{job_id}.zip")
+    reader = STORAGE.open_reader(f"{job_id}/{row['artifact_name']}")
+    return StreamingResponse(reader, media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="video-job-{job_id}.zip"'})
