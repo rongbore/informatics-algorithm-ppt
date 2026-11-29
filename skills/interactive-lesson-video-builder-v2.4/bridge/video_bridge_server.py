@@ -1,0 +1,179 @@
+#!/usr/bin/env python3
+"""Experimental authenticated loopback adapter for the V2.6 PowerShell runner."""
+import json, os, re, secrets, subprocess, threading, uuid
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlparse, parse_qs, unquote
+
+ENGINE = Path(os.environ.get("VIDEO_ENGINE_ROOT", Path(__file__).resolve().parents[1])).resolve()
+RUNNER = ENGINE / "scripts" / "run_video_builder_v2_6.ps1"
+WORK = Path(os.environ.get("VIDEO_BRIDGE_WORKDIR", ENGINE / "bridge_workspace")).resolve()
+TOKEN = os.environ.get("VIDEO_BRIDGE_TOKEN", "")
+PORT = int(os.environ.get("VIDEO_BRIDGE_PORT", "8765"))
+MAX_UPLOAD = 500 * 1024 * 1024
+JOBS = {}
+LOCK = threading.Lock()
+
+def utcnow():
+    return datetime.now(timezone.utc).isoformat()
+
+def write_json(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8")
+
+def execute(job_id, phase, args, output_dir):
+    with LOCK:
+        JOBS[job_id]["status"] = "IN_PROGRESS"
+        JOBS[job_id]["started_at"] = utcnow()
+    try:
+        output_dir.mkdir(parents=True, exist_ok=True)
+        proc = subprocess.Popen(
+            ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(RUNNER)] + args,
+            cwd=str(ENGINE), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, encoding="utf-8", errors="replace")
+        log, _ = proc.communicate()
+        (output_dir / "bridge_runner.log").write_text(log[-200000:], encoding="utf-8")
+        if proc.returncode != 0:
+            status = "INCOMPLETE"
+        elif phase == "Prepare":
+            status = "PREPARE_COMPLETE"
+        else:
+            manifest = output_dir / "delivery_manifest.json"
+            try:
+                status = json.loads(manifest.read_text(encoding="utf-8-sig")).get("status", "RENDERED_UNVERIFIED")
+            except Exception:
+                status = "RENDERED_UNVERIFIED"
+        with LOCK:
+            JOBS[job_id].update(status=status, exit_code=proc.returncode, finished_at=utcnow())
+    except Exception as exc:
+        with LOCK:
+            JOBS[job_id].update(status="INCOMPLETE", error=str(exc), finished_at=utcnow())
+
+class API(BaseHTTPRequestHandler):
+    def log_message(self, fmt, *args):
+        print("%s %s" % (self.log_date_time_string(), fmt % args))
+
+    def reply(self, code, value):
+        raw = json.dumps(value, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def auth(self):
+        return bool(TOKEN) and secrets.compare_digest(self.headers.get("Authorization", ""), "Bearer " + TOKEN)
+
+    def read_json(self, limit=2 * 1024 * 1024):
+        size = int(self.headers.get("Content-Length", "0"))
+        if size < 0 or size > limit:
+            raise ValueError("request body too large")
+        return json.loads(self.rfile.read(size).decode("utf-8"))
+
+    def do_GET(self):
+        if not self.auth():
+            return self.reply(401, {"error": "unauthorized"})
+        path = urlparse(self.path).path
+        if path == "/health":
+            return self.reply(200, {"status": "ok", "runner_exists": RUNNER.is_file(), "bind": "127.0.0.1"})
+        if path == "/v1/jobs":
+            with LOCK:
+                return self.reply(200, {"jobs": list(JOBS.values())})
+        match = re.fullmatch(r"/v1/jobs/([a-f0-9-]{36})", path)
+        if match:
+            with LOCK:
+                job = JOBS.get(match.group(1))
+            return self.reply(200, job) if job else self.reply(404, {"error": "job_not_found"})
+        return self.reply(404, {"error": "not_found"})
+
+    def do_POST(self):
+        if not self.auth():
+            return self.reply(401, {"error": "unauthorized"})
+        path = urlparse(self.path).path
+        try:
+            if path == "/v1/uploads":
+                filename = unquote(parse_qs(urlparse(self.path).query).get("filename", [""])[0])
+                size = int(self.headers.get("Content-Length", "0"))
+                if Path(filename).name != filename or not filename.lower().endswith(".pptx"):
+                    return self.reply(400, {"error": "filename_must_be_plain_pptx_basename"})
+                if size <= 0 or size > MAX_UPLOAD:
+                    return self.reply(413, {"error": "invalid_upload_size"})
+                raw = self.rfile.read(size)
+                if len(raw) != size or not raw.startswith(b"PK"):
+                    return self.reply(400, {"error": "invalid_pptx_payload"})
+                upload_id = str(uuid.uuid4())
+                folder = WORK / "uploads" / upload_id
+                folder.mkdir(parents=True, exist_ok=False)
+                target = folder / filename
+                target.write_bytes(raw)
+                return self.reply(201, {"upload_id": upload_id, "filename": filename, "bytes": size})
+
+            data = self.read_json()
+            if path == "/v1/jobs/prepare":
+                upload_id = data.get("upload_id", "")
+                if not re.fullmatch(r"[a-f0-9-]{36}", upload_id):
+                    return self.reply(400, {"error": "invalid_upload_id"})
+                found = list((WORK / "uploads" / upload_id).glob("*.pptx"))
+                if len(found) != 1:
+                    return self.reply(404, {"error": "upload_not_found"})
+                narration = data.get("narration")
+                if not isinstance(narration, dict) or not isinstance(narration.get("slides"), list):
+                    return self.reply(400, {"error": "narration_requires_slides_array"})
+                provider = data.get("tts_provider", "tencent")
+                if provider not in ("tencent", "local"):
+                    return self.reply(400, {"error": "provider_must_be_tencent_or_local"})
+                job_id = str(uuid.uuid4())
+                job_root = WORK / "jobs" / job_id
+                output = job_root / "output"
+                output.mkdir(parents=True, exist_ok=False)
+                narration_file = job_root / "narration_events.json"
+                write_json(narration_file, narration)
+                args = ["-Phase", "Prepare", "-Pptx", str(found[0]), "-OutputDir", str(output),
+                        "-NarrationJson", str(narration_file), "-TtsProvider", provider]
+                job = {"job_id": job_id, "phase": "Prepare", "status": "QUEUED",
+                       "created_at": utcnow(), "source_pptx": str(found[0]), "job_root": str(job_root)}
+                with LOCK:
+                    JOBS[job_id] = job
+                threading.Thread(target=execute, args=(job_id, "Prepare", args, output), daemon=True).start()
+                return self.reply(202, job)
+
+            if path == "/v1/jobs/render":
+                previous_id = data.get("prepare_job_id", "")
+                with LOCK:
+                    previous = JOBS.get(previous_id)
+                if not previous or previous.get("status") != "PREPARE_COMPLETE":
+                    return self.reply(409, {"error": "prepare_job_not_ready"})
+                decisions = data.get("alignment_decisions")
+                storyboard = data.get("storyboard")
+                if not isinstance(decisions, (dict, list)) or not isinstance(storyboard, (dict, list)):
+                    return self.reply(400, {"error": "alignment_decisions_and_storyboard_required"})
+                job_root = Path(previous["job_root"]).resolve()
+                build = job_root / "output" / "build" / "v2_6"
+                build.mkdir(parents=True, exist_ok=True)
+                dfile, sfile = build / "bridge_alignment_decisions.json", build / "bridge_storyboard.json"
+                write_json(dfile, decisions)
+                write_json(sfile, storyboard)
+                job_id = str(uuid.uuid4())
+                args = ["-Phase", "Render", "-Pptx", previous["source_pptx"],
+                        "-OutputDir", str(job_root / "output"),
+                        "-AlignmentDecisions", str(dfile), "-StoryboardJson", str(sfile)]
+                job = {"job_id": job_id, "phase": "Render", "status": "QUEUED",
+                       "created_at": utcnow(), "source_pptx": previous["source_pptx"], "job_root": str(job_root)}
+                with LOCK:
+                    JOBS[job_id] = job
+                threading.Thread(target=execute, args=(job_id, "Render", args, job_root / "output"), daemon=True).start()
+                return self.reply(202, job)
+        except (ValueError, json.JSONDecodeError) as exc:
+            return self.reply(400, {"error": str(exc)})
+        return self.reply(404, {"error": "not_found"})
+
+if __name__ == "__main__":
+    if len(TOKEN) < 32:
+        raise SystemExit("VIDEO_BRIDGE_TOKEN must contain at least 32 characters.")
+    if not RUNNER.is_file():
+        raise SystemExit("V2.6 runner missing: " + str(RUNNER))
+    WORK.mkdir(parents=True, exist_ok=True)
+    print("Local bridge: http://127.0.0.1:" + str(PORT))
+    ThreadingHTTPServer(("127.0.0.1", PORT), API).serve_forever()
