@@ -123,6 +123,25 @@ def safe_archive_name(name):
 
 
 
+def validate_delivery_manifest(rows):
+    """Require an MP4 entry and unique artifact names before packaging."""
+    if not isinstance(rows, list) or not rows:
+        raise RuntimeError("Empty delivery manifest")
+    names = set()
+    video_found = False
+    for row in rows:
+        name = safe_archive_name(row["name"])
+        folded = name.casefold()
+        if folded in names:
+            raise RuntimeError("Duplicate delivery artifact name")
+        names.add(folded)
+        if folded.endswith(".mp4"):
+            video_found = True
+    if not video_found:
+        raise RuntimeError("Delivery manifest is missing MP4")
+    return names
+
+
 def validate_local_bridge_url(url=LOCAL):
     """Only send the local bridge token to a loopback address."""
     parsed = urllib.parse.urlsplit(url)
@@ -290,6 +309,7 @@ def process(job):
             rows = json_request(
                 LOCAL + "/v1/jobs/" + rendered["job_id"] + "/artifacts", LOCAL_TOKEN
             )["artifacts"]
+            validate_delivery_manifest(rows)
             bundle = work / (jid + ".zip")
             with zipfile.ZipFile(bundle, "w", zipfile.ZIP_DEFLATED) as archive:
                 for index, row in enumerate(rows):
@@ -297,6 +317,8 @@ def process(job):
                         raise RuntimeError("Worker lease lost; refusing artifact packaging")
                     artifact_path = work / ("artifact-" + str(index) + ".bin")
                     download_to_file(LOCAL + row["download"], LOCAL_TOKEN, artifact_path, timeout=900)
+                    if artifact_path.stat().st_size == 0:
+                        raise RuntimeError("Empty delivery artifact")
                     archive.write(artifact_path, arcname=safe_archive_name(row["name"]))
                     artifact_path.unlink()
 
