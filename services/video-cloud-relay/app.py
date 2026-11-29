@@ -140,6 +140,7 @@ def claim_job(worker_id: str, authorization: str | None = Header(default=None)):
         raise HTTPException(400, "invalid_worker_id")
     now = time.time()
     with connect() as c:
+        c.execute("BEGIN IMMEDIATE")
         row = c.execute("SELECT * FROM jobs WHERE status='QUEUED' OR (status='CLAIMED' AND lease_until<?) ORDER BY created LIMIT 1", (now,)).fetchone()
         if not row:
             return {"job": None}
@@ -153,7 +154,7 @@ def claim_job(worker_id: str, authorization: str | None = Header(default=None)):
 def worker_job(c, job_id, lease_id, worker_id):
     row = c.execute("SELECT * FROM jobs WHERE id=? AND worker_id=? AND lease_id=?",
                     (job_id, worker_id, lease_id)).fetchone()
-    if not row:
+    if not row or row["lease_until"] is None or row["lease_until"] < time.time():
         raise HTTPException(409, "invalid_or_expired_lease")
     return row
 
