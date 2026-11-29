@@ -4,7 +4,7 @@ This is the first runnable relay prototype for the ChatGPT-to-Windows workflow. 
 
 ## Components
 - `app.py`: FastAPI relay with separate user and worker bearer credentials, SQLite job metadata, resumable chunked PPTX upload, worker claims, and private ZIP artifact retrieval.
-- `storage.py`: atomic local private-storage adapter for development; keep the storage volume private and persistent.
+- `storage.py`: storage abstraction with local private-volume and S3-compatible private-bucket adapters.
 - `windows_worker.py`: outbound polling worker. It talks to the relay over HTTPS and invokes the already-installed loopback bridge on the Windows machine.
 - `Dockerfile`: container definition for the relay API.
 
