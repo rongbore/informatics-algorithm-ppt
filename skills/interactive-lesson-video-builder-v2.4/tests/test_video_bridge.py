@@ -70,7 +70,8 @@ class BridgeSafetyTests(unittest.TestCase):
 
     def test_upload_returns_sha256_and_job_limit_exists(self):
         source = MODULE.read_text(encoding="utf-8")
-        self.assertIn("hashlib.sha256(raw).hexdigest()", source)
+        self.assertIn("digest.hexdigest()", source)
+        self.assertIn('"sha256": sha256_hex', source)
         self.assertIn("MAX_ACTIVE_JOBS", source)
 
     def test_runner_timeout_is_bounded(self):
