@@ -192,6 +192,56 @@ def analyze_video_quality(path):
             "thresholds": {"black_min_seconds": 2, "silence_min_seconds": 5, "silence_db": -45}}
 
 
+def measure_audio_loudness(path):
+    """Measure integrated loudness, true peak and loudness range without altering audio."""
+    executable = os.environ.get("VIDEO_FFMPEG_PATH") or shutil.which("ffmpeg")
+    if not executable:
+        raise RuntimeError("FFmpeg is required for audio loudness checks")
+    try:
+        result = subprocess.run(
+            [executable, "-nostdin", "-hide_banner", "-nostats", "-v", "info",
+             "-xerror", "-i", str(path), "-map", "0:a:0", "-vn",
+             "-af", "loudnorm=I=-16:TP=-1:LRA=11:print_format=json",
+             "-f", "null", "-"], capture_output=True, text=True,
+            errors="replace", timeout=7200, check=True)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RuntimeError("FFmpeg loudness measurement failed") from exc
+    # FFmpeg writes the loudnorm JSON block to stderr after processing.
+    import re
+    measured = None
+    for block in reversed(re.findall(r"\{[^{}]*\}", result.stderr)):
+        try:
+            candidate = json.loads(block)
+        except ValueError:
+            continue
+        if all(key in candidate for key in ("input_i", "input_tp", "input_lra")):
+            measured = candidate
+            break
+    if measured is None:
+        raise RuntimeError("FFmpeg loudness measurement missing")
+    values = {}
+    for field, key in (("integrated_lufs", "input_i"),
+                       ("true_peak_dbtp", "input_tp"), ("range_lu", "input_lra")):
+        try:
+            value = float(measured[key])
+        except (ValueError, TypeError) as exc:
+            raise RuntimeError("Invalid FFmpeg loudness measurement") from exc
+        values[field] = value if math.isfinite(value) else None
+    flags = []
+    level = values["integrated_lufs"]
+    peak = values["true_peak_dbtp"]
+    if level is None or peak is None:
+        flags.append("audio_level_unmeasurable")
+    if level is not None and level < -19:
+        flags.append("loudness_low")
+    if level is not None and level > -13:
+        flags.append("loudness_high")
+    if peak is not None and peak > -1:
+        flags.append("true_peak_high")
+    return {**values, "target_lufs": -16, "target_peak_dbtp": -1,
+            "review_flags": flags, "review_required": bool(flags)}
+
+
 def validate_delivery_manifest(rows):
     """Require an MP4 entry and unique artifact names before packaging."""
     if not isinstance(rows, list) or not rows:
@@ -394,7 +444,8 @@ def process(job):
                     if row["name"].lower().endswith(".mp4"):
                         quality_reports.append({"name": row["name"],
                                                 "metadata": probe_video(artifact_path),
-                                                "analysis": analyze_video_quality(artifact_path)})
+                                                "analysis": analyze_video_quality(artifact_path),
+                                                "loudness": measure_audio_loudness(artifact_path)})
                     archive.write(artifact_path, arcname=safe_archive_name(row["name"]))
                     artifact_path.unlink()
                 archive.writestr("worker_video_qa.json", json.dumps({

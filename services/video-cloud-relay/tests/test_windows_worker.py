@@ -105,6 +105,7 @@ class WorkerStreamingTests(unittest.TestCase):
              patch.object(worker, "json_request", side_effect=dispatch), \
              patch.object(worker, "probe_video", return_value={}), \
              patch.object(worker, "analyze_video_quality", return_value={"decode_passed":True}), \
+             patch.object(worker, "measure_audio_loudness", return_value={"review_required":False}), \
              patch.object(worker, "HEARTBEAT_SECONDS", 3600):
             worker.process(job)
             self.assertEqual(delivered, [True])
@@ -171,6 +172,27 @@ class WorkerStreamingTests(unittest.TestCase):
              patch.object(worker.subprocess, "run", side_effect=worker.subprocess.CalledProcessError(1, "ffmpeg")):
             with self.assertRaisesRegex(RuntimeError, "full decode failed"):
                 worker.analyze_video_quality(Path("fixture.mp4"))
+
+    def test_loudness_measurement_flags_low_volume_and_high_peak(self):
+        from types import SimpleNamespace
+        log = json.dumps({"input_i":"-23.2","input_tp":"-0.4","input_lra":"4.0"})
+        with patch.dict(worker.os.environ, {"VIDEO_FFMPEG_PATH":""}), \
+             patch.object(worker.shutil, "which", return_value="ffmpeg"), \
+             patch.object(worker.subprocess, "run", return_value=SimpleNamespace(stderr=log)):
+            report = worker.measure_audio_loudness(Path("fixture.mp4"))
+        self.assertEqual(report["integrated_lufs"], -23.2)
+        self.assertEqual(report["review_flags"], ["loudness_low", "true_peak_high"])
+
+    def test_loudness_measurement_handles_silent_audio(self):
+        from types import SimpleNamespace
+        log = json.dumps({"input_i":"-inf","input_tp":"-inf","input_lra":"0.0"})
+        with patch.dict(worker.os.environ, {"VIDEO_FFMPEG_PATH":""}), \
+             patch.object(worker.shutil, "which", return_value="ffmpeg"), \
+             patch.object(worker.subprocess, "run", return_value=SimpleNamespace(stderr=log)):
+            report = worker.measure_audio_loudness(Path("fixture.mp4"))
+        self.assertIsNone(report["integrated_lufs"])
+        self.assertIn("audio_level_unmeasurable", report["review_flags"])
+        json.dumps(report, allow_nan=False)
 
     def test_relay_url_requires_https(self):
         for url in ("http://relay.example.com", "relay.example.com", "ftp://relay.example.com"):
