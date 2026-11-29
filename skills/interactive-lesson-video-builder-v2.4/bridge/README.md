@@ -1,0 +1,37 @@
+# Windows Local Video Bridge (experimental)
+
+## Purpose
+This is an experimental, loopback-only adapter for the existing V2.6 runner. It is not yet a remotely reachable ChatGPT connector and does not install itself on the user's PC.
+
+## Requirements
+- Windows PowerShell 5.1 or later
+- Python 3.10+
+- Existing V2.4 engine dependencies, PowerPoint, FFmpeg and FFprobe
+- Existing V2.6 runner at scripts/run_video_builder_v2_6.ps1
+
+## First run
+Open PowerShell in the engine root:
+
+    $env:VIDEO_ENGINE_ROOT = (Get-Location).Path
+    $env:VIDEO_BRIDGE_TOKEN = [Convert]::ToBase64String((1..48 | ForEach-Object { Get-Random -Maximum 256 }))
+    python .\bridge\video_bridge_server.py
+
+The service binds only to 127.0.0.1:8765. Keep the token private. Stop with Ctrl+C. Do not expose this port to the internet or LAN.
+
+## API
+- GET /health
+- POST /v1/uploads?filename=lesson.pptx (raw PPTX bytes)
+- POST /v1/jobs/prepare
+- GET /v1/jobs/{job_id}
+- POST /v1/jobs/render
+- GET /v1/jobs
+
+All endpoints require Authorization: Bearer <token>. Uploads are limited to 500 MiB. Only .pptx filenames and Tencent/local TTS selections are accepted. The renderer is invoked with fixed PowerShell parameters; this service does not expose arbitrary shell execution.
+
+## Current limitations / important
+- The bridge is an experimental development scaffold, not production-ready.
+- The current implementation needs a security and end-to-end test pass before use with real classroom files.
+- A plain ChatGPT cloud session cannot call a 127.0.0.1 endpoint. Remote access requires a separately deployed HTTPS gateway or supported connector with authentication, TLS, access control, request-size limits and explicit user consent. Do not use an unauthenticated tunnel.
+- The Prepare stage requires the Skill to supply narration JSON. The Render stage requires source-grounded, independently verified alignment decisions and storyboard JSON.
+- Do not put Tencent keys in the request. Keep them in the local environment and ensure the V3.1 free-quota guards and postpaid-disabled console setting are active.
+- Never report an MP4 as complete until the runner's manifest and media QA confirm it.
