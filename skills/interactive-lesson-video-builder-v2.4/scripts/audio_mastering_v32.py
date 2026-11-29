@@ -12,7 +12,7 @@ PROFILES = {
     "coach_clear": (
         "highpass=f=75,"
         "equalizer=f=2200:t=q:w=1.0:g=1.3,"
-        "equalizer=f=4300:t=q:w=1.2:g=0.6,"
+        "equalizer=f=2800:t=q:w=1.0:g=0.5,"
         "acompressor=threshold=0.125:ratio=2.0:attack=15:release=140:makeup=1.15,"
         "alimiter=limit=0.89,"
         "loudnorm=I=-16:TP=-1.5:LRA=8"
@@ -41,7 +41,7 @@ def master_wav(ffmpeg: str, source: str | Path, destination: str | Path,
     dst.parent.mkdir(parents=True, exist_ok=True)
     command = [
         ffmpeg, "-y", "-i", str(src), "-af", get_filter(profile),
-        "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le", str(dst)
+        "-ac", "1", "-c:a", "pcm_s16le", str(dst)
     ]
     result = subprocess.run(command, capture_output=True, text=True,
                             encoding="utf-8", errors="replace")
