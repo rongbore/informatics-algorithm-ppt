@@ -90,7 +90,8 @@ class BridgeSafetyTests(unittest.TestCase):
                 bridge.JOBS.clear()
                 first = {
                     "job_id": "phase-job-1", "phase": "Prepare", "status": "QUEUED",
-                    "idempotency_key": "relay-job-123:prepare"
+                    "idempotency_key": "relay-job-123:prepare",
+                    "request_sha256": bridge.request_fingerprint({"phase": "Prepare", "narration": {"slides": []}, "tts_provider": "local"})
                 }
                 saved, created = bridge.register_idempotent_job(first)
                 self.assertTrue(created)
@@ -124,6 +125,34 @@ class BridgeSafetyTests(unittest.TestCase):
         source = MODULE.read_text(encoding="utf-8")
         self.assertGreaterEqual(source.count("find_job_by_idempotency_key(idempotency_key)"), 2)
         self.assertGreaterEqual(source.count("register_idempotent_job(job)"), 2)
+
+
+    def test_same_idempotency_key_with_changed_inputs_is_rejected(self):
+        import tempfile
+        from pathlib import Path
+        old_db = bridge.DB_PATH
+        old_jobs = dict(bridge.JOBS)
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                bridge.DB_PATH = Path(tmp) / "jobs.sqlite3"
+                bridge.JOBS.clear()
+                first = {
+                    "job_id": "fingerprint-job-1", "phase": "Prepare", "status": "QUEUED",
+                    "idempotency_key": "relay-job-456:prepare",
+                    "request_sha256": bridge.request_fingerprint({"phase": "Prepare", "narration": {"slides": [1]}, "tts_provider": "local"})
+                }
+                bridge.register_idempotent_job(first)
+                changed = {
+                    "job_id": "fingerprint-job-2", "phase": "Prepare", "status": "QUEUED",
+                    "idempotency_key": "relay-job-456:prepare",
+                    "request_sha256": bridge.request_fingerprint({"phase": "Prepare", "narration": {"slides": [2]}, "tts_provider": "local"})
+                }
+                with self.assertRaisesRegex(ValueError, "different_request"):
+                    bridge.register_idempotent_job(changed)
+        finally:
+            bridge.DB_PATH = old_db
+            bridge.JOBS.clear()
+            bridge.JOBS.update(old_jobs)
 
 if __name__ == "__main__":
     unittest.main()
