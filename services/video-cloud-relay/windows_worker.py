@@ -236,9 +236,10 @@ def process(job):
             prepared = json_request(LOCAL + "/v1/jobs/prepare", LOCAL_TOKEN, "POST", {
                 "upload_id": upload_id,
                 "narration": payload["narration"],
-                "tts_provider": payload.get("tts_provider", "local")
+                "tts_provider": payload.get("tts_provider", "local"),
+                "idempotency_key": jid + ":prepare"
             })
-            prep_state = wait_job(prepared["job_id"], {"PREPARE_COMPLETE", "INCOMPLETE"})
+            prep_state = wait_job(prepared["job_id"], {"PREPARE_COMPLETE", "INCOMPLETE", "INTERRUPTED"})
             if prep_state["status"] != "PREPARE_COMPLETE":
                 raise RuntimeError("Local Prepare failed")
             update_progress(35, "Preparation complete")
@@ -247,12 +248,13 @@ def process(job):
             rendered = json_request(LOCAL + "/v1/jobs/render", LOCAL_TOKEN, "POST", {
                 "prepare_job_id": prepared["job_id"],
                 "alignment_decisions": payload["alignment_decisions"],
-                "storyboard": payload["storyboard"]
+                "storyboard": payload["storyboard"],
+                "idempotency_key": jid + ":render"
             })
             update_progress(45, "Rendering slides, narration and animations")
             render_state = wait_job(rendered["job_id"], {
                 "COMPLETE", "QA_PASSED_REVIEW_REQUIRED", "APPROVED",
-                "RENDERED_UNVERIFIED", "INCOMPLETE"
+                "RENDERED_UNVERIFIED", "INCOMPLETE", "INTERRUPTED"
             })
             if render_state["status"] not in (
                 "COMPLETE", "QA_PASSED_REVIEW_REQUIRED", "APPROVED", "RENDERED_UNVERIFIED"
