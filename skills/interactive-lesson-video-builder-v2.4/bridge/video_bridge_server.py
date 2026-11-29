@@ -158,7 +158,7 @@ class API(BaseHTTPRequestHandler):
 
 
     def public_job(self, job):
-        return {k: v for k, v in job.items() if k not in ("source_pptx", "job_root", "idempotency_key")}
+        return {k: v for k, v in job.items() if k not in ("source_pptx", "job_root", "idempotency_key", "request_sha256")}
 
     def artifact_rows(self, job):
         import hashlib
@@ -337,7 +337,7 @@ class API(BaseHTTPRequestHandler):
                         "-AlignmentDecisions", str(dfile), "-StoryboardJson", str(sfile)]
                 job = {"job_id": job_id, "phase": "Render", "status": "QUEUED",
                        "created_at": utcnow(), "source_pptx": previous["source_pptx"], "job_root": str(job_root),
-                       "idempotency_key": idempotency_key}
+                       "idempotency_key": idempotency_key, "request_sha256": request_sha256}
                 registered, created = register_idempotent_job(job)
                 if not created:
                     return self.reply(200, self.public_job(registered))
