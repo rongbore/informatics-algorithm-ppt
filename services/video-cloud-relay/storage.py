@@ -46,3 +46,26 @@ class LocalPrivateStorage:
         if not target.is_file():
             raise FileNotFoundError(key)
         return target
+
+    def put_file(self, key: str, source: Path) -> Path:
+        target = self.path(key)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        fd, temp_name = tempfile.mkstemp(prefix=".upload-", dir=str(target.parent))
+        try:
+            with os.fdopen(fd, "wb") as dst, source.open("rb") as src:
+                while True:
+                    block = src.read(1024 * 1024)
+                    if not block:
+                        break
+                    dst.write(block)
+                dst.flush()
+                os.fsync(dst.fileno())
+            os.replace(temp_name, target)
+            try:
+                os.chmod(target, 0o600)
+            except OSError:
+                pass
+        finally:
+            if os.path.exists(temp_name):
+                os.unlink(temp_name)
+        return target
