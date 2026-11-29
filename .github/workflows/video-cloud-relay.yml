@@ -1,0 +1,23 @@
+name: Validate Video Cloud Relay
+on:
+  push:
+    paths:
+      - "services/video-cloud-relay/**"
+  pull_request:
+    paths:
+      - "services/video-cloud-relay/**"
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install relay dependencies
+        run: pip install -r services/video-cloud-relay/requirements.txt
+      - name: Compile Python modules
+        run: python -m py_compile services/video-cloud-relay/app.py services/video-cloud-relay/windows_worker.py
+      - name: Run relay tests
+        working-directory: services/video-cloud-relay
+        run: python -m unittest discover -s tests -v
