@@ -1,18 +1,18 @@
 [CmdletBinding()]
 param([string]$OutputPath = ".\cosyvoice_runtime_report.json")
 $ErrorActionPreference = "Continue"
-
 function Invoke-Check([string]$File, [string[]]$Arguments) {
     $cmd = Get-Command $File -ErrorAction SilentlyContinue
-    if (-not $cmd) { return [pscustomobject]@{ available=$false; output=@() } }
+    if (-not $cmd) { return [pscustomobject]@{ available=$false; output=@(); exit_code=$null } }
     try {
         $out = & $File @Arguments 2>&1
-        return [pscustomobject]@{ available=$true; path=$cmd.Source; output=@($out | ForEach-Object { "$_" }) }
+        $code = $LASTEXITCODE
+        $lines = @($out | ForEach-Object { (("$($_)" -replace [char]0,"").Trim()) } | Where-Object { $_ })
+        return [pscustomobject]@{ available=$true; path=$cmd.Source; exit_code=$code; output=$lines }
     } catch {
-        return [pscustomobject]@{ available=$true; path=$cmd.Source; error=$_.Exception.Message; output=@() }
+        return [pscustomobject]@{ available=$true; path=$cmd.Source; error=$_.Exception.Message; exit_code=$LASTEXITCODE; output=@() }
     }
 }
-
 $python = Invoke-Check "py" @("-0p")
 $conda = Invoke-Check "conda" @("env","list")
 $wslStatus = Invoke-Check "wsl" @("--status")
@@ -22,10 +22,15 @@ $ram = Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue
 $os = Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue
 $drive = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='D:'" -ErrorAction SilentlyContinue | Select-Object -First 1
 $python310 = @($python.output | Where-Object { $_ -match '3\.10' })
-$wslInstalled = $false
-if ($wslList.available) {
-    $wslInstalled = @($wslList.output | Where-Object { $_.Trim() -and $_ -notmatch 'Windows Subsystem|No installed distributions' }).Count -gt 0
+$wslText = (($wslList.output -join [Environment]::NewLine) -replace [char]0,"").Trim()
+$looksLikeHelp = $wslText -match '(?i)(--install|--distribution|--list|--help|usage:|用法|安装选项)'
+$looksLikeNoDistro = $wslText -match '(?i)(no installed distributions|没有已安装的分发版|未安装分发版)'
+$wslDistroNames = @()
+if ($wslList.available -and $wslList.exit_code -eq 0 -and -not $looksLikeHelp -and -not $looksLikeNoDistro) {
+    $wslDistroNames = @($wslList.output | ForEach-Object { (($_ -replace [char]0,"").Trim() -replace '^\*','').Trim() } |
+        Where-Object { $_ -and $_ -notmatch '^(Windows Subsystem for Linux|Linux 用于 Windows|NAME)$' })
 }
+$wslDistroStatus = if ($wslDistroNames.Count -gt 0) { "confirmed" } elseif ($looksLikeNoDistro) { "none" } else { "unknown" }
 $report = [ordered]@{
     generated_at=(Get-Date).ToString("o")
     os=$os.Caption
@@ -37,10 +42,12 @@ $report = [ordered]@{
     conda=$conda
     wsl_status=$wslStatus
     wsl_distributions=$wslList
-    wsl_distribution_detected=$wslInstalled
+    wsl_distribution_status=$wslDistroStatus
+    wsl_distribution_names=$wslDistroNames
+    wsl_distribution_detected=($wslDistroStatus -eq "confirmed")
     git=$git
     actions_taken=@("read_only_runtime_inventory","no_installation","no_model_download","no_cloud_api_calls")
-    recommendation="Do not install CosyVoice yet. Review Python 3.10 / WSL / Conda availability first."
+    recommendation="If WSL distribution status is unknown, run wsl --list --verbose manually. Do not install or enable WSL automatically."
 }
 $full=[IO.Path]::GetFullPath($OutputPath)
 $parent=Split-Path $full -Parent
@@ -49,6 +56,6 @@ $report|ConvertTo-Json -Depth 8|Set-Content -Encoding UTF8 $full
 Write-Host "CosyVoice runtime probe completed." -ForegroundColor Green
 Write-Host "Report: $full" -ForegroundColor Cyan
 Write-Host "Python 3.10 detected: $($report.python310_detected)"
-Write-Host "WSL distribution detected: $($report.wsl_distribution_detected)"
+Write-Host "WSL distribution status: $wslDistroStatus"
 Write-Host "Conda available: $($report.conda.available)"
 Write-Host "No packages installed; no models downloaded; no cloud calls made."
