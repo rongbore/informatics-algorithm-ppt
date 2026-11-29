@@ -211,11 +211,11 @@ def process(job):
                 lease_lost.set()
                 return
 
-    # Renew the lease before any source transfer, then keep it alive throughout long phases.
-    send_heartbeat()
+    # Keep the lease alive throughout long phases; initial renewal is inside the guarded block.
     heartbeat_thread = threading.Thread(target=heartbeat_loop, daemon=True)
     heartbeat_thread.start()
     try:
+        send_heartbeat()
         with tempfile.TemporaryDirectory(prefix="video-job-", dir=str(ROOT)) as temp_dir:
             work = Path(temp_dir)
             source_path = work / "source.pptx"
