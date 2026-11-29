@@ -147,6 +147,34 @@ def stream_object(reader):
 def attachment_header(filename: str):
     return "attachment; filename*=UTF-8''" + quote(filename, safe="")
 
+async def persist_bounded_chunk(request: Request, target: Path, expected_size: int, expected_sha256: str):
+    """Stream a chunk to disk with a hard byte ceiling and incremental digest."""
+    fd, temp_name = tempfile.mkstemp(prefix=".chunk-", suffix=".tmp", dir=str(target.parent))
+    digest = hashlib.sha256()
+    size = 0
+    try:
+        with os.fdopen(fd, "wb") as output:
+            async for block in request.stream():
+                if not block:
+                    continue
+                size += len(block)
+                if size > expected_size:
+                    raise HTTPException(413, "chunk_too_large")
+                digest.update(block)
+                output.write(block)
+            output.flush()
+            os.fsync(output.fileno())
+        if size != expected_size:
+            raise HTTPException(400, "chunk_size_mismatch")
+        actual = digest.hexdigest()
+        if not hmac.compare_digest(actual, expected_sha256):
+            raise HTTPException(400, "chunk_integrity_mismatch")
+        os.replace(temp_name, target)
+        return size, actual
+    finally:
+        if os.path.exists(temp_name):
+            os.unlink(temp_name)
+
 @app.get("/health")
 def health():
     """Liveness only: confirms the process can answer HTTP requests."""
@@ -219,6 +247,8 @@ async def upload_pptx(job_id: str, request: Request, authorization: str | None =
 @app.get("/v1/jobs/{job_id}/upload/status")
 def upload_status(job_id: str, authorization: str | None = Header(default=None)):
     user_auth(authorization)
+    if not ID_RE.fullmatch(job_id):
+        raise HTTPException(404, "job_not_found")
     owner = hashlib.sha256(USER_TOKEN.encode()).hexdigest()
     with connect() as c:
         row = c.execute("SELECT size_bytes,status FROM jobs WHERE id=? AND owner=?", (job_id, owner)).fetchone()
@@ -234,6 +264,8 @@ async def upload_chunk(job_id: str, chunk_index: int, request: Request,
                        x_chunk_sha256: str = Header(),
                        authorization: str | None = Header(default=None)):
     user_auth(authorization)
+    if not ID_RE.fullmatch(job_id):
+        raise HTTPException(404, "job_not_found")
     owner = hashlib.sha256(USER_TOKEN.encode()).hexdigest()
     with connect() as c:
         row = c.execute("SELECT size_bytes,status FROM jobs WHERE id=? AND owner=?", (job_id, owner)).fetchone()
@@ -245,26 +277,20 @@ async def upload_chunk(job_id: str, chunk_index: int, request: Request,
         if chunk_index < 0 or chunk_index >= total:
             raise HTTPException(400, "invalid_chunk_index")
         expected_size = min(CHUNK_SIZE, row["size_bytes"] - chunk_index * CHUNK_SIZE)
-    raw = await request.body()
-    if len(raw) != expected_size:
-        raise HTTPException(400, "chunk_size_mismatch")
-    digest = hashlib.sha256(raw).hexdigest()
-    if not hmac.compare_digest(digest, x_chunk_sha256):
-        raise HTTPException(400, "chunk_integrity_mismatch")
     folder = STAGING / job_id
     folder.mkdir(parents=True, exist_ok=True)
-    temp_path = folder / f"{chunk_index}.part.tmp"
     final_path = folder / f"{chunk_index}.part"
-    temp_path.write_bytes(raw)
-    os.replace(temp_path, final_path)
+    size, digest = await persist_bounded_chunk(request, final_path, expected_size, x_chunk_sha256)
     with connect() as c:
         c.execute("INSERT INTO upload_chunks(job_id,chunk_index,size_bytes,sha256) VALUES(?,?,?,?) ON CONFLICT(job_id,chunk_index) DO UPDATE SET size_bytes=excluded.size_bytes,sha256=excluded.sha256",
-                  (job_id, chunk_index, len(raw), digest))
-    return {"job_id": job_id, "chunk_index": chunk_index, "size_bytes": len(raw), "sha256": digest}
+                  (job_id, chunk_index, size, digest))
+    return {"job_id": job_id, "chunk_index": chunk_index, "size_bytes": size, "sha256": digest}
 
 @app.post("/v1/jobs/{job_id}/upload/complete")
 def complete_chunked_upload(job_id: str, authorization: str | None = Header(default=None)):
     user_auth(authorization)
+    if not ID_RE.fullmatch(job_id):
+        raise HTTPException(404, "job_not_found")
     owner = hashlib.sha256(USER_TOKEN.encode()).hexdigest()
     with connect() as c:
         c.execute("BEGIN IMMEDIATE")
