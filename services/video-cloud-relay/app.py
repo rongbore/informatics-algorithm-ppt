@@ -28,7 +28,7 @@ ID_RE = re.compile(r"^[a-f0-9-]{36}$")
 app = FastAPI(title="Interactive Lesson Video Cloud Relay", version="0.1.0")
 
 class CreateJob(BaseModel):
-    filename: str = Field(pattern=r"^[^/\\\\]+\\.pptx$", max_length=180)
+    filename: str = Field(pattern=r"^[^/\\]+\.pptx$", max_length=180)
     size_bytes: int = Field(gt=0, le=524288000)
     sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
     consent_to_relay_storage: bool
@@ -133,7 +133,7 @@ async def upload_pptx(job_id: str, request: Request, authorization: str | None =
         c.execute("UPDATE jobs SET status='QUEUED',updated=? WHERE id=?", (time.time(), job_id))
     return {"job_id": job_id, "status": "QUEUED"}
 
-@app.get("/v1/worker/jobs/claim")
+@app.post("/v1/worker/jobs/claim")
 def claim_job(worker_id: str, authorization: str | None = Header(default=None)):
     worker_auth(authorization)
     if not re.fullmatch(r"[A-Za-z0-9._-]{1,80}", worker_id):
