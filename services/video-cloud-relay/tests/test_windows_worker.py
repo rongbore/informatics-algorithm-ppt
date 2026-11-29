@@ -208,5 +208,10 @@ class WorkerStreamingTests(unittest.TestCase):
         self.assertIn('"PREPARE_COMPLETE", "INCOMPLETE", "INTERRUPTED"', source)
         self.assertIn('"RENDERED_UNVERIFIED", "INCOMPLETE", "INTERRUPTED"', source)
 
+
+    def test_worker_uses_stable_source_upload_idempotency_key(self):
+        source = MODULE.read_text(encoding="utf-8")
+        self.assertIn('"idempotency_key": jid + ":source"', source)
+
 if __name__ == "__main__":
     unittest.main()
