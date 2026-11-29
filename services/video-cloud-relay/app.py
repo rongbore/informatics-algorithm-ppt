@@ -104,7 +104,7 @@ def create_job(body: CreateJob, authorization: str | None = Header(default=None)
         now = time.time()
         owner = hashlib.sha256(USER_TOKEN.encode()).hexdigest()
         c.execute("""INSERT INTO jobs(id,owner,filename,size_bytes,sha256,status,payload,created,updated,idempotency_key)
-                     VALUES(?,?,?,?,?,'AWAITING_UPLOAD',?,?,?,?,?)""",
+                     VALUES(?,?,?,?,?,'AWAITING_UPLOAD',?,?,?,?)""",
                   (jid, owner, body.filename, body.size_bytes, body.sha256,
                    body.model_dump_json(), now, now, body.idempotency_key))
     return {"job_id": jid, "status": "AWAITING_UPLOAD", "upload_path": f"/v1/jobs/{jid}/upload"}
