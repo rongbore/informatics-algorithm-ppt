@@ -11,21 +11,26 @@ def _first_existing(paths):
    return str(Path(candidate))
  return None
 
-_windows_fonts=os.path.join(os.environ.get("WINDIR",r"C:\Windows"),"Fonts")
-FONT=_first_existing([
- os.getenv("VIDEO_BUILDER_FONT_FILE","").strip(),
- os.path.join(_windows_fonts,"msyh.ttc"),
- "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
- "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
-])
-BOLD=_first_existing([
- os.getenv("VIDEO_BUILDER_FONT_BOLD_FILE","").strip(),
- os.path.join(_windows_fonts,"msyhbd.ttc"),
- "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
- "/usr/share/fonts/truetype/noto/NotoSansCJK-Bold.ttc",
-]) or FONT
-if FONT is None:
- raise RuntimeError("No Chinese-capable font found. On Windows install Microsoft YaHei or set VIDEO_BUILDER_FONT_FILE to C:\\Windows\\Fonts\\msyh.ttc.")
+def resolve_font_paths(env=None):
+ env=os.environ if env is None else env
+ windows_fonts=os.path.join(env.get("WINDIR",r"C:\Windows"),"Fonts")
+ font=_first_existing([
+  env.get("VIDEO_BUILDER_FONT_FILE","").strip(),
+  os.path.join(windows_fonts,"msyh.ttc"),
+  "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+  "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+ ])
+ if font is None:
+  raise RuntimeError("No Chinese-capable font found. On Windows install Microsoft YaHei or set VIDEO_BUILDER_FONT_FILE to C:\\Windows\\Fonts\\msyh.ttc.")
+ bold=_first_existing([
+  env.get("VIDEO_BUILDER_FONT_BOLD_FILE","").strip(),
+  os.path.join(windows_fonts,"msyhbd.ttc"),
+  "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
+  "/usr/share/fonts/truetype/noto/NotoSansCJK-Bold.ttc",
+ ]) or font
+ return font,bold
+
+FONT,BOLD=resolve_font_paths()
 NAVY=(35,75,107);INK=(38,52,69);BLUE=(59,95,152);GREEN=(65,130,100);GOLD=(246,184,73);PALE=(232,244,251);WHITE=(255,255,255);BG=(250,250,250);MUTED=(100,116,139)
 def F(n,b=False):return ImageFont.truetype(BOLD if b else FONT,n)
 def sha(p):return hashlib.sha256(Path(p).read_bytes()).hexdigest()
