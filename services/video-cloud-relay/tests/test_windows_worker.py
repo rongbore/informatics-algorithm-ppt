@@ -197,5 +197,16 @@ class WorkerStreamingTests(unittest.TestCase):
         ):
             self.assertIn(stage, source)
 
+
+    def test_worker_uses_stable_phase_idempotency_keys(self):
+        source = MODULE.read_text(encoding="utf-8")
+        self.assertIn('"idempotency_key": jid + ":prepare"', source)
+        self.assertIn('"idempotency_key": jid + ":render"', source)
+
+    def test_worker_treats_interrupted_local_jobs_as_terminal(self):
+        source = MODULE.read_text(encoding="utf-8")
+        self.assertIn('"PREPARE_COMPLETE", "INCOMPLETE", "INTERRUPTED"', source)
+        self.assertIn('"RENDERED_UNVERIFIED", "INCOMPLETE", "INTERRUPTED"', source)
+
 if __name__ == "__main__":
     unittest.main()

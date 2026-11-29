@@ -222,5 +222,22 @@ class RelayTests(unittest.TestCase):
         self.assertIn("RELAY_URL -notmatch '^https://'", script)
         self.assertIn("windows_worker.py", script)
 
+
+    def test_late_worker_failure_does_not_downgrade_uploaded_artifact(self):
+        job_id = "00000000-0000-0000-0000-000000000099"
+        now = relay.time.time()
+        with relay.connect() as conn:
+            conn.execute("""INSERT INTO jobs(id,owner,filename,size_bytes,sha256,status,payload,
+                worker_id,lease_id,lease_until,created,updated,idempotency_key,artifact_name,artifact_sha256)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (job_id,"owner","x.pptx",1,"0"*64,"DELIVERABLE_READY","{}",
+                 "worker-a","lease-a",now+60,now,now,"late-failure-test","delivery.zip","1"*64))
+        result = relay.fail_job(job_id, "lease-a", "worker-a", "late network exception",
+                                "Bearer " + "w"*48)
+        self.assertEqual(result["status"], "DELIVERABLE_READY")
+        with relay.connect() as conn:
+            row = conn.execute("SELECT status FROM jobs WHERE id=?", (job_id,)).fetchone()
+        self.assertEqual(row["status"], "DELIVERABLE_READY")
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Experimental authenticated loopback adapter for the V2.6 PowerShell runner."""
-import json, os, re, secrets, sqlite3, subprocess, threading, uuid, zipfile, hashlib, io
+import json, os, re, secrets, sqlite3, subprocess, threading, uuid, zipfile, hashlib, io, shutil
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -54,6 +54,47 @@ def update_job(job_id, **changes):
         snapshot = dict(item)
     persist_job(snapshot)
 
+
+
+def request_fingerprint(value):
+    canonical = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def find_job_by_idempotency_key(key, request_sha256):
+    """Return an existing durable job only when a repeated key has identical inputs."""
+    if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9._:-]{1,160}", key):
+        raise ValueError("idempotency_key must contain 1-160 safe characters")
+    with LOCK:
+        for item in JOBS.values():
+            if item.get("idempotency_key") == key:
+                if not secrets.compare_digest(item.get("request_sha256", ""), request_sha256):
+                    raise ValueError("idempotency_key_reused_with_different_request")
+                return dict(item)
+    return None
+
+
+def register_idempotent_job(job):
+    """Atomically register one durable job per idempotency key and request fingerprint."""
+    key = job.get("idempotency_key", "")
+    request_sha256 = job.get("request_sha256", "")
+    if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9._:-]{1,160}", key):
+        raise ValueError("idempotency_key must contain 1-160 safe characters")
+    if not re.fullmatch(r"[a-f0-9]{64}", request_sha256):
+        raise ValueError("request_sha256 must be a SHA-256 hex digest")
+    with LOCK:
+        for item in JOBS.values():
+            if item.get("idempotency_key") == key:
+                if not secrets.compare_digest(item.get("request_sha256", ""), request_sha256):
+                    raise ValueError("idempotency_key_reused_with_different_request")
+                return dict(item), False
+        JOBS[job["job_id"]] = job
+        try:
+            persist_job(dict(job))
+        except Exception:
+            JOBS.pop(job["job_id"], None)
+            raise
+        return dict(job), True
 
 def utcnow():
     return datetime.now(timezone.utc).isoformat()
@@ -117,7 +158,7 @@ class API(BaseHTTPRequestHandler):
 
 
     def public_job(self, job):
-        return {k: v for k, v in job.items() if k not in ("source_pptx", "job_root")}
+        return {k: v for k, v in job.items() if k not in ("source_pptx", "job_root", "idempotency_key", "request_sha256")}
 
     def artifact_rows(self, job):
         import hashlib
@@ -221,6 +262,15 @@ class API(BaseHTTPRequestHandler):
 
             data = self.read_json()
             if path == "/v1/jobs/prepare":
+                idempotency_key = data.get("idempotency_key", "")
+                prepare_request = {
+                    "phase": "Prepare", "narration": data.get("narration"),
+                    "tts_provider": data.get("tts_provider", "local")
+                }
+                request_sha256 = request_fingerprint(prepare_request)
+                existing = find_job_by_idempotency_key(idempotency_key, request_sha256)
+                if existing:
+                    return self.reply(200, self.public_job(existing))
                 upload_id = data.get("upload_id", "")
                 if not re.fullmatch(r"[a-f0-9-]{36}", upload_id):
                     return self.reply(400, {"error": "invalid_upload_id"})
@@ -246,14 +296,26 @@ class API(BaseHTTPRequestHandler):
                 args = ["-Phase", "Prepare", "-Pptx", str(found[0]), "-OutputDir", str(output),
                         "-NarrationJson", str(narration_file), "-TtsProvider", provider]
                 job = {"job_id": job_id, "phase": "Prepare", "status": "QUEUED",
-                       "created_at": utcnow(), "source_pptx": str(found[0]), "job_root": str(job_root)}
-                with LOCK:
-                    JOBS[job_id] = job
-                persist_job(job)
+                       "created_at": utcnow(), "source_pptx": str(found[0]), "job_root": str(job_root),
+                       "idempotency_key": idempotency_key, "request_sha256": request_sha256}
+                registered, created = register_idempotent_job(job)
+                if not created:
+                    shutil.rmtree(job_root, ignore_errors=True)
+                    return self.reply(200, self.public_job(registered))
                 threading.Thread(target=execute, args=(job_id, "Prepare", args, output), daemon=True).start()
-                return self.reply(202, self.public_job(job))
+                return self.reply(202, self.public_job(registered))
 
             if path == "/v1/jobs/render":
+                idempotency_key = data.get("idempotency_key", "")
+                render_request = {
+                    "phase": "Render", "prepare_job_id": data.get("prepare_job_id"),
+                    "alignment_decisions": data.get("alignment_decisions"),
+                    "storyboard": data.get("storyboard")
+                }
+                request_sha256 = request_fingerprint(render_request)
+                existing = find_job_by_idempotency_key(idempotency_key, request_sha256)
+                if existing:
+                    return self.reply(200, self.public_job(existing))
                 previous_id = data.get("prepare_job_id", "")
                 with LOCK:
                     previous = JOBS.get(previous_id)
@@ -267,19 +329,24 @@ class API(BaseHTTPRequestHandler):
                 build = job_root / "output" / "build" / "v2_6"
                 build.mkdir(parents=True, exist_ok=True)
                 dfile, sfile = build / "bridge_alignment_decisions.json", build / "bridge_storyboard.json"
-                write_json(dfile, decisions)
-                write_json(sfile, storyboard)
                 job_id = str(uuid.uuid4())
                 args = ["-Phase", "Render", "-Pptx", previous["source_pptx"],
                         "-OutputDir", str(job_root / "output"),
                         "-AlignmentDecisions", str(dfile), "-StoryboardJson", str(sfile)]
                 job = {"job_id": job_id, "phase": "Render", "status": "QUEUED",
-                       "created_at": utcnow(), "source_pptx": previous["source_pptx"], "job_root": str(job_root)}
-                with LOCK:
-                    JOBS[job_id] = job
-                persist_job(job)
+                       "created_at": utcnow(), "source_pptx": previous["source_pptx"], "job_root": str(job_root),
+                       "idempotency_key": idempotency_key, "request_sha256": request_sha256}
+                registered, created = register_idempotent_job(job)
+                if not created:
+                    return self.reply(200, self.public_job(registered))
+                try:
+                    write_json(dfile, decisions)
+                    write_json(sfile, storyboard)
+                except Exception as exc:
+                    update_job(job_id, status="INCOMPLETE", error="phase_input_write_failed: " + str(exc)[:240])
+                    raise
                 threading.Thread(target=execute, args=(job_id, "Render", args, job_root / "output"), daemon=True).start()
-                return self.reply(202, self.public_job(job))
+                return self.reply(202, self.public_job(registered))
         except (ValueError, json.JSONDecodeError) as exc:
             return self.reply(400, {"error": str(exc)})
         return self.reply(404, {"error": "not_found"})

@@ -40,3 +40,11 @@ All endpoints require Authorization: Bearer <token>. Uploads are limited to 500 
 Job metadata is now persisted in `bridge_jobs.sqlite3` under the bridge workspace by default. Override with `VIDEO_BRIDGE_DB`. On startup, jobs previously marked QUEUED or IN_PROGRESS are changed to INTERRUPTED; the bridge does not blindly resume PowerShell work. Inspect the job output before manually retrying. Source PPTX and output folders must remain in place for recovered jobs to be useful.
 
 SQLite stores local filesystem paths and job metadata. Protect the workspace with Windows account permissions and do not sync the database to a public/shared location. This does not yet provide distributed locking, multi-instance coordination, automatic cleanup, or guaranteed recovery of an interrupted render.
+
+## Idempotent phase requests and safe recovery
+
+The Worker sends a stable idempotency key for each relay job phase: `<relay-job-id>:prepare` and `<relay-job-id>:render`. The bridge persists the key and a SHA-256 fingerprint of the phase inputs with its SQLite job record. Repeating the same request returns the existing job rather than starting a second PowerShell runner. Reusing a key with different inputs is rejected.
+
+After a bridge restart, jobs that were still `QUEUED` or `IN_PROGRESS` are restored as `INTERRUPTED`. A retry with the same key returns that interrupted record; it does not silently rerun a phase whose output may be incomplete. Inspect the local job workspace and logs before deciding whether to start a fresh, explicitly authorized job. Completed Prepare/Render records remain available and can be returned to a retried Worker.
+
+This is at-most-once runner creation per phase key, not automatic resumption of a PowerShell process. The Worker fails safely on an interrupted phase rather than duplicating potentially expensive rendering.
