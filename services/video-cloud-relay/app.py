@@ -87,21 +87,6 @@ def valid_pptx_file(path: Path):
     except (zipfile.BadZipFile, OSError):
         return False
 
-def stream_request_to_temp(request: Request, limit: int):
-    fd, name = tempfile.mkstemp(prefix="relay-stream-", dir=str(DATA))
-    digest = hashlib.sha256()
-    size = 0
-    try:
-        with os.fdopen(fd, "wb") as target:
-            # Async request streaming is consumed by the endpoint; this helper is used
-            # only by the async artifact endpoint below.
-            pass
-    except Exception:
-        if os.path.exists(name):
-            os.unlink(name)
-        raise
-    return Path(name), digest, size
-
 @app.get("/health")
 def health():
     return {"status": "ok", "service": "video-cloud-relay"}
