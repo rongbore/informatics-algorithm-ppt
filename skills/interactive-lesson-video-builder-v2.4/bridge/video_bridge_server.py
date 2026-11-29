@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Experimental authenticated loopback adapter for the V2.6 PowerShell runner."""
-import json, os, re, secrets, sqlite3, subprocess, threading, uuid, zipfile, hashlib, io
+import json, os, re, secrets, sqlite3, subprocess, threading, uuid, zipfile, hashlib, io, shutil
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -66,6 +66,24 @@ def find_job_by_idempotency_key(key):
                 return dict(item)
     return None
 
+
+def register_idempotent_job(job):
+    """Atomically register one durable job per idempotency key."""
+    key = job.get("idempotency_key", "")
+    if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9._:-]{1,160}", key):
+        raise ValueError("idempotency_key must contain 1-160 safe characters")
+    with LOCK:
+        for item in JOBS.values():
+            if item.get("idempotency_key") == key:
+                return dict(item), False
+        JOBS[job["job_id"]] = job
+        try:
+            persist_job(dict(job))
+        except Exception:
+            JOBS.pop(job["job_id"], None)
+            raise
+        return dict(job), True
+
 def utcnow():
     return datetime.now(timezone.utc).isoformat()
 
@@ -128,7 +146,7 @@ class API(BaseHTTPRequestHandler):
 
 
     def public_job(self, job):
-        return {k: v for k, v in job.items() if k not in ("source_pptx", "job_root")}
+        return {k: v for k, v in job.items() if k not in ("source_pptx", "job_root", "idempotency_key")}
 
     def artifact_rows(self, job):
         import hashlib
@@ -263,11 +281,12 @@ class API(BaseHTTPRequestHandler):
                 job = {"job_id": job_id, "phase": "Prepare", "status": "QUEUED",
                        "created_at": utcnow(), "source_pptx": str(found[0]), "job_root": str(job_root),
                        "idempotency_key": idempotency_key}
-                with LOCK:
-                    JOBS[job_id] = job
-                persist_job(job)
+                registered, created = register_idempotent_job(job)
+                if not created:
+                    shutil.rmtree(job_root, ignore_errors=True)
+                    return self.reply(200, self.public_job(registered))
                 threading.Thread(target=execute, args=(job_id, "Prepare", args, output), daemon=True).start()
-                return self.reply(202, self.public_job(job))
+                return self.reply(202, self.public_job(registered))
 
             if path == "/v1/jobs/render":
                 idempotency_key = data.get("idempotency_key", "")
@@ -296,11 +315,11 @@ class API(BaseHTTPRequestHandler):
                 job = {"job_id": job_id, "phase": "Render", "status": "QUEUED",
                        "created_at": utcnow(), "source_pptx": previous["source_pptx"], "job_root": str(job_root),
                        "idempotency_key": idempotency_key}
-                with LOCK:
-                    JOBS[job_id] = job
-                persist_job(job)
+                registered, created = register_idempotent_job(job)
+                if not created:
+                    return self.reply(200, self.public_job(registered))
                 threading.Thread(target=execute, args=(job_id, "Render", args, job_root / "output"), daemon=True).start()
-                return self.reply(202, self.public_job(job))
+                return self.reply(202, self.public_job(registered))
         except (ValueError, json.JSONDecodeError) as exc:
             return self.reply(400, {"error": str(exc)})
         return self.reply(404, {"error": "not_found"})
