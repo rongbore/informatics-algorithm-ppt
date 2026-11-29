@@ -121,5 +121,25 @@ class RelayTests(unittest.TestCase):
             row = conn.execute("SELECT status FROM jobs WHERE id=?", (jid,)).fetchone()
         self.assertEqual(row["status"], "CANCELLED")
 
+
+    def test_chunked_upload_routes_are_registered(self):
+        paths = {route.path for route in relay.app.routes}
+        self.assertIn("/v1/jobs/{job_id}/upload/status", paths)
+        self.assertIn("/v1/jobs/{job_id}/upload/chunks/{chunk_index}", paths)
+        self.assertIn("/v1/jobs/{job_id}/upload/complete", paths)
+
+    def test_upload_chunks_table_is_created(self):
+        with relay.connect() as conn:
+            row = conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='upload_chunks'").fetchone()
+        self.assertIsNotNone(row)
+
+    def test_private_storage_rejects_path_traversal(self):
+        from storage import LocalPrivateStorage
+        store = LocalPrivateStorage(Path(TMP.name) / "private-store")
+        with self.assertRaises(ValueError):
+            store.path("../outside.txt")
+        saved = store.put_bytes("job-a/source.pptx", b"test")
+        self.assertEqual(saved.read_bytes(), b"test")
+
 if __name__ == "__main__":
     unittest.main()
