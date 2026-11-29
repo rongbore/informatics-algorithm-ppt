@@ -197,5 +197,30 @@ class RelayTests(unittest.TestCase):
         dockerfile = (MODULE.parent / "Dockerfile").read_text(encoding="utf-8")
         self.assertIn("COPY app.py storage.py ./", dockerfile)
 
+
+    def test_windows_worker_installer_files_exist(self):
+        windows = MODULE.parent / "windows"
+        for name in ("install-worker.ps1", "run-worker.ps1", "uninstall-worker.ps1", "README.md"):
+            self.assertTrue((windows / name).is_file(), name)
+
+    def test_windows_installer_enforces_https_and_secret_lengths(self):
+        script = (MODULE.parent / "windows" / "install-worker.ps1").read_text(encoding="utf-8")
+        self.assertIn("RELAY_URL", script)
+        self.assertIn("https://", script)
+        self.assertIn(".Length -lt 32", script)
+        self.assertIn("icacls.exe", script)
+
+    def test_worker_env_and_runtime_paths_are_gitignored(self):
+        ignore = (MODULE.parent.parent.parent / ".gitignore").read_text(encoding="utf-8")
+        self.assertIn("services/video-cloud-relay/worker.env", ignore)
+        self.assertIn("services/video-cloud-relay/logs/", ignore)
+        self.assertIn("services/video-cloud-relay/.venv-worker/", ignore)
+
+    def test_worker_runner_uses_local_environment_file_and_https(self):
+        script = (MODULE.parent / "windows" / "run-worker.ps1").read_text(encoding="utf-8")
+        self.assertIn("worker.env", script)
+        self.assertIn("RELAY_URL -notmatch '^https://'", script)
+        self.assertIn("windows_worker.py", script)
+
 if __name__ == "__main__":
     unittest.main()
