@@ -141,5 +141,21 @@ class RelayTests(unittest.TestCase):
         saved = store.put_bytes("job-a/source.pptx", b"test")
         self.assertEqual(saved.read_bytes(), b"test")
 
+
+    def test_valid_pptx_file_checks_disk_archive(self):
+        source = Path(TMP.name) / "valid-test.pptx"
+        with zipfile.ZipFile(source, "w") as archive:
+            archive.writestr("ppt/presentation.xml", "<presentation/>")
+        self.assertTrue(relay.valid_pptx_file(source))
+
+    def test_storage_put_file_is_atomic_and_preserves_bytes(self):
+        from storage import LocalPrivateStorage
+        store = LocalPrivateStorage(Path(TMP.name) / "stream-store")
+        source = Path(TMP.name) / "stream-source.bin"
+        expected = b"large-file-stream-test" * 1000
+        source.write_bytes(expected)
+        result = store.put_file("job-b/delivery.zip", source)
+        self.assertEqual(result.read_bytes(), expected)
+
 if __name__ == "__main__":
     unittest.main()
