@@ -351,5 +351,5 @@ def get_artifact(job_id: str, authorization: str | None = Header(default=None)):
         raise HTTPException(404, "job_not_found")
     if row["status"] != "DELIVERABLE_READY" or not row["artifact_name"]:
         raise HTTPException(409, "artifacts_not_ready")
-    path = STORAGE.get_path(f"{job_id}/{row[`artifact_name`]}")
+    path = STORAGE.get_path(f"{job_id}/{row['artifact_name']}")
     return FileResponse(path, media_type="application/zip", filename=f"video-job-{job_id}.zip")
