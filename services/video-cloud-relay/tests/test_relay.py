@@ -56,6 +56,35 @@ class RelayTests(unittest.TestCase):
         self.assertEqual(relay.health()["status"], "ok")
         self.assertEqual(relay.readiness()["status"], "ready")
 
+    def test_chunk_stream_is_bounded_and_incrementally_hashed(self):
+        import asyncio
+        class FakeRequest:
+            async def stream(self):
+                yield b"abc"
+                yield b"def"
+        target = Path(TMP.name) / "bounded.part"
+        size, digest = asyncio.run(relay.persist_bounded_chunk(
+            FakeRequest(), target, 6, hashlib.sha256(b"abcdef").hexdigest()))
+        self.assertEqual(size, 6)
+        self.assertEqual(target.read_bytes(), b"abcdef")
+        self.assertEqual(digest, hashlib.sha256(b"abcdef").hexdigest())
+
+    def test_chunk_stream_rejects_oversize_and_cleans_temp_file(self):
+        import asyncio
+        from fastapi import HTTPException
+        class FakeRequest:
+            async def stream(self):
+                yield b"1234"
+                yield b"5678"
+        folder = Path(TMP.name) / "bounded-failure"
+        folder.mkdir(exist_ok=True)
+        target = folder / "chunk.part"
+        with self.assertRaises(HTTPException) as error:
+            asyncio.run(relay.persist_bounded_chunk(
+                FakeRequest(), target, 5, hashlib.sha256(b"12345").hexdigest()))
+        self.assertEqual(error.exception.status_code, 413)
+        self.assertFalse(target.exists())
+        self.assertEqual(list(folder.iterdir()), [])
     def test_database_initializes(self):
         with relay.connect() as conn:
             row = conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='jobs'").fetchone()
