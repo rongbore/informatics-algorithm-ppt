@@ -1,6 +1,7 @@
 import hashlib
 import importlib.util
 import io
+import json
 import os
 import tempfile
 import threading
@@ -99,6 +100,71 @@ class WorkerStreamingTests(unittest.TestCase):
     def test_archive_name_normalizes_windows_separators(self):
         self.assertEqual(worker.safe_archive_name("video\\lesson.mp4"), "video/lesson.mp4")
 
+
+
+    def test_local_bridge_url_rejects_non_loopback_hosts(self):
+        for url in ("http://192.0.2.10:8765", "https://bridge.example.com", "http://user:pass@127.0.0.1:8765"):
+            with self.assertRaises(ValueError):
+                worker.validate_local_bridge_url(url)
+
+    def test_local_bridge_url_accepts_loopback_addresses(self):
+        self.assertEqual(worker.validate_local_bridge_url("http://127.0.0.1:8765/"), "http://127.0.0.1:8765")
+        self.assertEqual(worker.validate_local_bridge_url("http://localhost:8765"), "http://localhost:8765")
+        self.assertEqual(worker.validate_local_bridge_url("http://[::1]:8765"), "http://[::1]:8765")
+
+    def test_bridge_health_requires_authenticated_ready_runner(self):
+        class FakeResponse:
+            def __init__(self, value):
+                self.value = value
+            def __enter__(self):
+                return self
+            def __exit__(self, *_args):
+                return False
+            def read(self):
+                return json.dumps(self.value).encode("utf-8")
+
+        captured = {}
+        def fake_urlopen(req, timeout=0):
+            captured["url"] = req.full_url
+            captured["authorization"] = req.get_header("Authorization")
+            captured["timeout"] = timeout
+            return FakeResponse({"status": "ok", "runner_exists": True, "bind": "127.0.0.1"})
+
+        with patch.object(worker.urllib.request, "urlopen", side_effect=fake_urlopen):
+            with patch.object(worker, "LOCAL", "http://127.0.0.1:8765"):
+                health = worker.check_bridge_ready(timeout=3)
+        self.assertEqual(health["status"], "ok")
+        self.assertEqual(captured["url"], "http://127.0.0.1:8765/health")
+        self.assertEqual(captured["authorization"], "Bearer " + worker.LOCAL_TOKEN)
+        self.assertEqual(captured["timeout"], 3)
+
+    def test_bridge_health_rejects_missing_runner(self):
+        class FakeResponse:
+            def __enter__(self):
+                return self
+            def __exit__(self, *_args):
+                return False
+            def read(self):
+                return b'{"status":"ok","runner_exists":false,"bind":"127.0.0.1"}'
+
+        with patch.object(worker.urllib.request, "urlopen", return_value=FakeResponse()):
+            with patch.object(worker, "LOCAL", "http://127.0.0.1:8765"):
+                with self.assertRaisesRegex(RuntimeError, "runner is missing"):
+                    worker.check_bridge_ready()
+
+    def test_bridge_health_rejects_unexpected_bind(self):
+        class FakeResponse:
+            def __enter__(self):
+                return self
+            def __exit__(self, *_args):
+                return False
+            def read(self):
+                return b'{"status":"ok","runner_exists":true,"bind":"0.0.0.0"}'
+
+        with patch.object(worker.urllib.request, "urlopen", return_value=FakeResponse()):
+            with patch.object(worker, "LOCAL", "http://127.0.0.1:8765"):
+                with self.assertRaisesRegex(RuntimeError, "unexpected network bind"):
+                    worker.check_bridge_ready()
 
 if __name__ == "__main__":
     unittest.main()

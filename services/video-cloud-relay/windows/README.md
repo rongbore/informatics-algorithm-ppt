@@ -52,3 +52,9 @@ Uninstall retains configuration, logs and work files. Remove them separately aft
 - The installer creates a per-user logon task, not a Windows service. The worker starts after that user signs in.
 - This package does not provision cloud hosting, TLS, object storage, the local rendering engine, or Tencent Cloud credentials.
 - The current worker implementation still requires end-to-end Windows validation. Do not use it for sensitive classroom files until the full transfer and deletion lifecycle has been reviewed.
+
+## Local bridge readiness gate
+
+Before requesting work from the cloud relay, the worker calls the authenticated local `GET /health` endpoint using the local bridge token. It only claims jobs when the response reports `status: ok`, `runner_exists: true`, and `bind: 127.0.0.1`. If the bridge is stopped, the runner is missing, authentication fails, or the reported bind is unexpected, the worker logs the reason, waits, and retries without claiming a job.
+
+For safety, `VIDEO_LOCAL_BRIDGE_URL` must use an explicit loopback host (`127.0.0.1`, `localhost`, or `::1`). Do not point it at a LAN address or public host: the local bridge token is sent to that endpoint. Start the local bridge and confirm its authenticated health endpoint before expecting the Worker to process tasks.

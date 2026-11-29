@@ -108,6 +108,45 @@ def safe_archive_name(name):
     return path.as_posix()
 
 
+
+def validate_local_bridge_url(url=LOCAL):
+    """Only send the local bridge token to a loopback address."""
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError("VIDEO_LOCAL_BRIDGE_URL must be an absolute HTTP(S) loopback URL")
+    if parsed.username or parsed.password:
+        raise ValueError("VIDEO_LOCAL_BRIDGE_URL must not contain embedded credentials")
+    host = parsed.hostname.lower()
+    is_loopback = host == "localhost"
+    if not is_loopback:
+        try:
+            import ipaddress
+            is_loopback = ipaddress.ip_address(host).is_loopback
+        except ValueError:
+            is_loopback = False
+    if not is_loopback:
+        raise ValueError("VIDEO_LOCAL_BRIDGE_URL must resolve directly to localhost or a loopback IP")
+    return url.rstrip("/")
+
+
+def check_bridge_ready(timeout=5):
+    """Authenticate to the local bridge and ensure the rendering runner exists."""
+    base = validate_local_bridge_url()
+    req = urllib.request.Request(
+        base + "/health",
+        headers={"Authorization": "Bearer " + LOCAL_TOKEN},
+        method="GET"
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as response:
+        health = json.loads(response.read().decode("utf-8"))
+    if health.get("status") != "ok":
+        raise RuntimeError("Local video bridge health check did not return status=ok")
+    if health.get("runner_exists") is not True:
+        raise RuntimeError("Local video engine runner is missing; refusing to claim video jobs")
+    if health.get("bind") != "127.0.0.1":
+        raise RuntimeError("Local video bridge reports an unexpected network bind")
+    return health
+
 def wait_job(job_id, terminal, timeout=7200):
     end = time.time() + timeout
     while time.time() < end:
@@ -225,8 +264,16 @@ def process(job):
 
 
 def main():
+    validate_local_bridge_url()
     while True:
         try:
+            try:
+                check_bridge_ready()
+            except Exception as exc:
+                print("Local video bridge is not ready; no jobs will be claimed:", repr(exc), file=sys.stderr)
+                time.sleep(max(POLL_SECONDS, 15))
+                continue
+
             result = json_request(RELAY + "/v1/worker/jobs/claim?" +
                                   urllib.parse.urlencode({"worker_id": WORKER_ID}),
                                   WORKER_TOKEN, method="POST", data={})
