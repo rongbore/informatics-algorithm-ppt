@@ -46,5 +46,32 @@ class RelayTests(unittest.TestCase):
         self.assertNotIn("owner", result)
         self.assertNotIn("payload", result)
 
+
+    def test_expired_worker_lease_is_rejected(self):
+        from fastapi import HTTPException
+        now = relay.time.time()
+        with relay.connect() as conn:
+            conn.execute("""INSERT INTO jobs(id,owner,filename,size_bytes,sha256,status,payload,
+                worker_id,lease_id,lease_until,created,updated,idempotency_key)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                ("00000000-0000-0000-0000-000000000001","owner","x.pptx",1,"0"*64,
+                 "CLAIMED","{}", "worker-a","lease-a",now-10,now,now,"lease-test-expired"))
+            with self.assertRaises(HTTPException):
+                relay.worker_job(conn, "00000000-0000-0000-0000-000000000001", "lease-a", "worker-a")
+
+    def test_worker_lease_must_match_worker_and_lease_id(self):
+        from fastapi import HTTPException
+        now = relay.time.time()
+        with relay.connect() as conn:
+            conn.execute("""INSERT INTO jobs(id,owner,filename,size_bytes,sha256,status,payload,
+                worker_id,lease_id,lease_until,created,updated,idempotency_key)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                ("00000000-0000-0000-0000-000000000002","owner","x.pptx",1,"0"*64,
+                 "CLAIMED","{}", "worker-a","lease-a",now+60,now,now,"lease-test-valid"))
+            row = relay.worker_job(conn, "00000000-0000-0000-0000-000000000002", "lease-a", "worker-a")
+            self.assertEqual(row["worker_id"], "worker-a")
+            with self.assertRaises(HTTPException):
+                relay.worker_job(conn, "00000000-0000-0000-0000-000000000002", "wrong-lease", "worker-a")
+
 if __name__ == "__main__":
     unittest.main()
