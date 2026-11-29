@@ -56,25 +56,37 @@ def update_job(job_id, **changes):
 
 
 
-def find_job_by_idempotency_key(key):
-    """Return an existing durable job for a caller-supplied phase key."""
+def request_fingerprint(value):
+    canonical = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def find_job_by_idempotency_key(key, request_sha256):
+    """Return an existing durable job only when a repeated key has identical inputs."""
     if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9._:-]{1,160}", key):
         raise ValueError("idempotency_key must contain 1-160 safe characters")
     with LOCK:
         for item in JOBS.values():
             if item.get("idempotency_key") == key:
+                if not secrets.compare_digest(item.get("request_sha256", ""), request_sha256):
+                    raise ValueError("idempotency_key_reused_with_different_request")
                 return dict(item)
     return None
 
 
 def register_idempotent_job(job):
-    """Atomically register one durable job per idempotency key."""
+    """Atomically register one durable job per idempotency key and request fingerprint."""
     key = job.get("idempotency_key", "")
+    request_sha256 = job.get("request_sha256", "")
     if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9._:-]{1,160}", key):
         raise ValueError("idempotency_key must contain 1-160 safe characters")
+    if not re.fullmatch(r"[a-f0-9]{64}", request_sha256):
+        raise ValueError("request_sha256 must be a SHA-256 hex digest")
     with LOCK:
         for item in JOBS.values():
             if item.get("idempotency_key") == key:
+                if not secrets.compare_digest(item.get("request_sha256", ""), request_sha256):
+                    raise ValueError("idempotency_key_reused_with_different_request")
                 return dict(item), False
         JOBS[job["job_id"]] = job
         try:
@@ -251,7 +263,12 @@ class API(BaseHTTPRequestHandler):
             data = self.read_json()
             if path == "/v1/jobs/prepare":
                 idempotency_key = data.get("idempotency_key", "")
-                existing = find_job_by_idempotency_key(idempotency_key)
+                prepare_request = {
+                    "phase": "Prepare", "narration": data.get("narration"),
+                    "tts_provider": data.get("tts_provider", "local")
+                }
+                request_sha256 = request_fingerprint(prepare_request)
+                existing = find_job_by_idempotency_key(idempotency_key, request_sha256)
                 if existing:
                     return self.reply(200, self.public_job(existing))
                 upload_id = data.get("upload_id", "")
@@ -280,7 +297,7 @@ class API(BaseHTTPRequestHandler):
                         "-NarrationJson", str(narration_file), "-TtsProvider", provider]
                 job = {"job_id": job_id, "phase": "Prepare", "status": "QUEUED",
                        "created_at": utcnow(), "source_pptx": str(found[0]), "job_root": str(job_root),
-                       "idempotency_key": idempotency_key}
+                       "idempotency_key": idempotency_key, "request_sha256": request_sha256}
                 registered, created = register_idempotent_job(job)
                 if not created:
                     shutil.rmtree(job_root, ignore_errors=True)
@@ -290,7 +307,13 @@ class API(BaseHTTPRequestHandler):
 
             if path == "/v1/jobs/render":
                 idempotency_key = data.get("idempotency_key", "")
-                existing = find_job_by_idempotency_key(idempotency_key)
+                render_request = {
+                    "phase": "Render", "prepare_job_id": data.get("prepare_job_id"),
+                    "alignment_decisions": data.get("alignment_decisions"),
+                    "storyboard": data.get("storyboard")
+                }
+                request_sha256 = request_fingerprint(render_request)
+                existing = find_job_by_idempotency_key(idempotency_key, request_sha256)
                 if existing:
                     return self.reply(200, self.public_job(existing))
                 previous_id = data.get("prepare_job_id", "")
