@@ -131,6 +131,27 @@ class RelayTests(unittest.TestCase):
             with relay.connect() as c:
                 c.execute("DELETE FROM jobs WHERE id=?", (jid,))
 
+    def test_create_job_idempotency_rejects_changed_payload(self):
+        from fastapi import HTTPException
+        from unittest.mock import patch
+        body = relay.CreateJob(filename="lesson.pptx", size_bytes=123,
+            sha256="a"*64, consent_to_relay_storage=True, tts_provider="local",
+            narration={"a":1,"b":2}, alignment_decisions=[], storyboard=[],
+            idempotency_key="create-idempotency-regression")
+        token = "Bearer " + relay.USER_TOKEN
+        try:
+            with patch.object(relay, "MAX_ACTIVE", 100000):
+                first = relay.create_job(body, token)
+                same = body.model_copy(update={"narration":{"b":2,"a":1}})
+                self.assertEqual(relay.create_job(same, token)["job_id"], first["job_id"])
+                changed = body.model_copy(update={"tts_provider":"tencent"})
+                with self.assertRaises(HTTPException) as error:
+                    relay.create_job(changed, token)
+                self.assertEqual(error.exception.status_code, 409)
+        finally:
+            with relay.connect() as c:
+                c.execute("DELETE FROM jobs WHERE idempotency_key=?", (body.idempotency_key,))
+
     def test_database_initializes(self):
         with relay.connect() as conn:
             row = conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='jobs'").fetchone()
