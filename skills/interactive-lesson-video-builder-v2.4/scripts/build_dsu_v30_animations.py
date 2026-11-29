@@ -22,9 +22,11 @@ def resolve_font_paths(env=None):
  ])
  if font is None:
   raise RuntimeError("No Chinese-capable font found. On Windows install Microsoft YaHei or set VIDEO_BUILDER_FONT_FILE to C:\\Windows\\Fonts\\msyh.ttc.")
+ regular_override=env.get("VIDEO_BUILDER_FONT_FILE","").strip()
  bold=_first_existing([
   env.get("VIDEO_BUILDER_FONT_BOLD_FILE","").strip(),
   os.path.join(windows_fonts,"msyhbd.ttc"),
+  regular_override,
   "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
   "/usr/share/fonts/truetype/noto/NotoSansCJK-Bold.ttc",
  ]) or font
