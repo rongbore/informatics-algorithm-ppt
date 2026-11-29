@@ -329,8 +329,6 @@ class API(BaseHTTPRequestHandler):
                 build = job_root / "output" / "build" / "v2_6"
                 build.mkdir(parents=True, exist_ok=True)
                 dfile, sfile = build / "bridge_alignment_decisions.json", build / "bridge_storyboard.json"
-                write_json(dfile, decisions)
-                write_json(sfile, storyboard)
                 job_id = str(uuid.uuid4())
                 args = ["-Phase", "Render", "-Pptx", previous["source_pptx"],
                         "-OutputDir", str(job_root / "output"),
@@ -341,6 +339,8 @@ class API(BaseHTTPRequestHandler):
                 registered, created = register_idempotent_job(job)
                 if not created:
                     return self.reply(200, self.public_job(registered))
+                write_json(dfile, decisions)
+                write_json(sfile, storyboard)
                 threading.Thread(target=execute, args=(job_id, "Render", args, job_root / "output"), daemon=True).start()
                 return self.reply(202, self.public_job(registered))
         except (ValueError, json.JSONDecodeError) as exc:
