@@ -62,5 +62,21 @@ class BridgeSafetyTests(unittest.TestCase):
         self.assertIn("CREATE TABLE IF NOT EXISTS jobs", source)
         self.assertIn("JOBS.update(load_jobs())", source)
 
+
+    def test_upload_uses_pptx_zip_package_validation(self):
+        source = MODULE.read_text(encoding="utf-8")
+        self.assertIn("ppt/presentation.xml", source)
+        self.assertIn("archive.testzip()", source)
+
+    def test_upload_returns_sha256_and_job_limit_exists(self):
+        source = MODULE.read_text(encoding="utf-8")
+        self.assertIn("hashlib.sha256(raw).hexdigest()", source)
+        self.assertIn("MAX_ACTIVE_JOBS", source)
+
+    def test_runner_timeout_is_bounded(self):
+        source = MODULE.read_text(encoding="utf-8")
+        self.assertIn("RUNNER_TIMEOUT_SECONDS", source)
+        self.assertIn("subprocess.TimeoutExpired", source)
+
 if __name__ == "__main__":
     unittest.main()

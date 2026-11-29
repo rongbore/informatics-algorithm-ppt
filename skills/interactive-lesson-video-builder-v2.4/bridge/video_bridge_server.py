@@ -70,7 +70,14 @@ def execute(job_id, phase, args, output_dir):
             ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(RUNNER)] + args,
             cwd=str(ENGINE), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             text=True, encoding="utf-8", errors="replace")
-        log, _ = proc.communicate()
+        try:
+            log, _ = proc.communicate(timeout=RUNNER_TIMEOUT_SECONDS)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            log, _ = proc.communicate()
+            (output_dir / "bridge_runner.log").write_text(log[-200000:], encoding="utf-8")
+            update_job(job_id, status="INCOMPLETE", error="runner_timeout", exit_code=-9, finished_at=utcnow())
+            return
         (output_dir / "bridge_runner.log").write_text(log[-200000:], encoding="utf-8")
         if proc.returncode != 0:
             status = "INCOMPLETE"
