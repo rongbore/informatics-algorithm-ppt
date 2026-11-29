@@ -308,24 +308,42 @@ def heartbeat(job_id: str, lease_id: str, worker_id: str, progress: int = 0, mes
 async def upload_artifact(job_id: str, lease_id: str, worker_id: str, request: Request,
                           sha256: str, authorization: str | None = Header(default=None)):
     worker_auth(authorization)
-    raw = await request.body()
-    if not raw or len(raw) > 2 * 1024 * 1024 * 1024:
-        raise HTTPException(413, "invalid_artifact_size")
-    if not hmac.compare_digest(hashlib.sha256(raw).hexdigest(), sha256):
-        raise HTTPException(400, "artifact_integrity_mismatch")
+    DATA.mkdir(parents=True, exist_ok=True)
+    fd, temp_name = tempfile.mkstemp(prefix="artifact-", dir=str(DATA))
+    digest = hashlib.sha256()
+    size = 0
     try:
-        with zipfile.ZipFile(io.BytesIO(raw)) as z:
-            if z.testzip() is not None:
-                raise HTTPException(400, "artifact_archive_corrupt")
-    except zipfile.BadZipFile:
-        raise HTTPException(400, "artifact_must_be_zip_bundle")
-    with connect() as c:
-        worker_job(c, job_id, lease_id, worker_id)
-        STORAGE.put_bytes(f"{job_id}/delivery.zip", raw)
-        c.execute("UPDATE jobs SET status='DELIVERABLE_READY',progress=100,message='Artifact uploaded; QA requires review',artifact_name='delivery.zip',artifact_sha256=?,updated=? WHERE id=?",
-                  (sha256, time.time(), job_id))
+        with os.fdopen(fd, "wb") as target:
+            async for block in request.stream():
+                if not block:
+                    continue
+                size += len(block)
+                if size > 2 * 1024 * 1024 * 1024:
+                    raise HTTPException(413, "invalid_artifact_size")
+                digest.update(block)
+                target.write(block)
+            target.flush()
+            os.fsync(target.fileno())
+        if size == 0:
+            raise HTTPException(413, "invalid_artifact_size")
+        if not hmac.compare_digest(digest.hexdigest(), sha256):
+            raise HTTPException(400, "artifact_integrity_mismatch")
+        temp_path = Path(temp_name)
+        try:
+            with zipfile.ZipFile(temp_path) as archive:
+                if archive.testzip() is not None:
+                    raise HTTPException(400, "artifact_archive_corrupt")
+        except zipfile.BadZipFile:
+            raise HTTPException(400, "artifact_must_be_zip_bundle")
+        with connect() as c:
+            worker_job(c, job_id, lease_id, worker_id)
+            STORAGE.put_file(f"{job_id}/delivery.zip", temp_path)
+            c.execute("UPDATE jobs SET status='DELIVERABLE_READY',progress=100,message='Artifact uploaded; QA requires review',artifact_name='delivery.zip',artifact_sha256=?,updated=? WHERE id=?",
+                      (sha256, time.time(), job_id))
+    finally:
+        if os.path.exists(temp_name):
+            os.unlink(temp_name)
     return {"job_id": job_id, "status": "QA_PENDING_REVIEW", "sha256": sha256}
-
 
 @app.post("/v1/worker/jobs/{job_id}/fail")
 def fail_job(job_id: str, lease_id: str, worker_id: str, reason: str = "worker_failed",
