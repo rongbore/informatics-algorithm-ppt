@@ -239,6 +239,10 @@ def process(job):
             update_progress(5, "Downloading PowerPoint")
             source_url = RELAY + job["download_path"] + "?" + lease_query
             download_to_file(source_url, WORKER_TOKEN, source_path, timeout=900)
+            if source_path.stat().st_size != payload["size_bytes"]:
+                raise RuntimeError("Downloaded PowerPoint size mismatch")
+            if sha256_file(source_path) != payload["sha256"]:
+                raise RuntimeError("Downloaded PowerPoint SHA-256 mismatch")
 
             update_progress(12, "Uploading PowerPoint to local engine")
             local_upload_url = LOCAL + "/v1/uploads?" + urllib.parse.urlencode({
