@@ -2,6 +2,12 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+import sys
+
+# unittest discovery may run from the parent `skills` directory, so make the
+# engine root explicit before importing its scripts namespace.
+ENGINE_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ENGINE_ROOT))
 
 from scripts.build_dsu_v30_animations import resolve_font_paths
 
