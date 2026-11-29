@@ -339,8 +339,12 @@ class API(BaseHTTPRequestHandler):
                 registered, created = register_idempotent_job(job)
                 if not created:
                     return self.reply(200, self.public_job(registered))
-                write_json(dfile, decisions)
-                write_json(sfile, storyboard)
+                try:
+                    write_json(dfile, decisions)
+                    write_json(sfile, storyboard)
+                except Exception as exc:
+                    update_job(job_id, status="INCOMPLETE", error="phase_input_write_failed: " + str(exc)[:240])
+                    raise
                 threading.Thread(target=execute, args=(job_id, "Render", args, job_root / "output"), daemon=True).start()
                 return self.reply(202, self.public_job(registered))
         except (ValueError, json.JSONDecodeError) as exc:
