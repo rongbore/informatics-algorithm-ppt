@@ -66,6 +66,10 @@ def process(job):
     heartbeat_thread = threading.Thread(target=heartbeat_loop, daemon=True)
     heartbeat_thread.start()
     try:
+        # Renew immediately so large source downloads do not consume the initial lease window.
+        json_request(RELAY + "/v1/worker/jobs/" + jid + "/heartbeat?" + lease_query +
+                     "&progress=1&message=Worker%20started",
+                     WORKER_TOKEN, method="POST", data={})
         source_url = RELAY + job["download_path"] + "?" + lease_query
         raw, _ = request(source_url, WORKER_TOKEN)
         local_upload_url = LOCAL + "/v1/uploads?" + urllib.parse.urlencode({"filename": job["filename"]})
@@ -107,6 +111,15 @@ def process(job):
         request(artifact_url, WORKER_TOKEN, "PUT", bundle.read_bytes(), "application/zip", timeout=1800)
         json_request(RELAY + "/v1/worker/jobs/" + jid + "/complete?" + lease_query, WORKER_TOKEN, "POST", {})
         print("Completed job", jid, "bundle", bundle)
+    except Exception as exc:
+        if not lease_lost.is_set():
+            try:
+                reason = urllib.parse.quote(type(exc).__name__ + ": " + str(exc)[:160])
+                json_request(RELAY + "/v1/worker/jobs/" + jid + "/fail?" + lease_query +
+                             "&reason=" + reason, WORKER_TOKEN, method="POST", data={})
+            except Exception as report_exc:
+                print("Could not report failed job:", repr(report_exc), file=sys.stderr)
+        raise
     finally:
         stop_heartbeat.set()
         heartbeat_thread.join(timeout=2)
