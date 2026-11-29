@@ -85,6 +85,34 @@ class RelayTests(unittest.TestCase):
         self.assertEqual(error.exception.status_code, 413)
         self.assertFalse(target.exists())
         self.assertEqual(list(folder.iterdir()), [])
+    def test_local_storage_readiness_requires_writable_directory(self):
+        from storage import LocalPrivateStorage
+        store = LocalPrivateStorage(Path(TMP.name) / "ready-store")
+        self.assertTrue(store.check_ready())
+
+    def test_s3_readiness_checks_bucket_access(self):
+        from storage import S3PrivateStorage
+        class FakeClient:
+            def __init__(self):
+                self.bucket = None
+            def head_bucket(self, Bucket):
+                self.bucket = Bucket
+        store = S3PrivateStorage.__new__(S3PrivateStorage)
+        store.bucket = "private-test-bucket"
+        store.client = FakeClient()
+        self.assertTrue(store.check_ready())
+        self.assertEqual(store.client.bucket, "private-test-bucket")
+
+    def test_s3_readiness_propagates_access_errors(self):
+        from storage import S3PrivateStorage
+        class FakeClient:
+            def head_bucket(self, Bucket):
+                raise PermissionError("access denied")
+        store = S3PrivateStorage.__new__(S3PrivateStorage)
+        store.bucket = "private-test-bucket"
+        store.client = FakeClient()
+        with self.assertRaises(PermissionError):
+            store.check_ready()
     def test_database_initializes(self):
         with relay.connect() as conn:
             row = conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='jobs'").fetchone()
