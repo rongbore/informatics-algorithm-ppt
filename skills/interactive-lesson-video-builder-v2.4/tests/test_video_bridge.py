@@ -23,5 +23,21 @@ class BridgeSafetyTests(unittest.TestCase):
         self.assertIn('("tencent", "local")', source)
         self.assertNotIn('shell=True', source)
 
+
+    def test_artifact_download_uses_server_generated_id(self):
+        source = MODULE.read_text(encoding="utf-8")
+        self.assertIn("/artifacts/([a-f0-9]{24})", source)
+        self.assertIn("relative_to(root)", source)
+
+    def test_private_filesystem_paths_are_not_returned(self):
+        source = MODULE.read_text(encoding="utf-8")
+        self.assertIn('("source_pptx", "job_root")', source)
+        self.assertIn("self.public_job(job)", source)
+
+    def test_only_completed_render_jobs_expose_artifacts(self):
+        source = MODULE.read_text(encoding="utf-8")
+        self.assertIn('"COMPLETE"', source)
+        self.assertIn('"render_not_ready"', source)
+
 if __name__ == "__main__":
     unittest.main()
