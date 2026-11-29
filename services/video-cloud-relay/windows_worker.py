@@ -91,7 +91,7 @@ def main():
     while True:
         try:
             result = json_request(RELAY + "/v1/worker/jobs/claim?" +
-                                  urllib.parse.urlencode({"worker_id": WORKER_ID}), WORKER_TOKEN)
+                                  urllib.parse.urlencode({"worker_id": WORKER_ID}), WORKER_TOKEN, method="POST", data={})
             job = result.get("job")
             if not job:
                 time.sleep(POLL_SECONDS)
