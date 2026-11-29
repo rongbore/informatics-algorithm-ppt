@@ -53,3 +53,6 @@ The worker only makes outbound requests. It does not open an inbound port.
 - The worker marks uploaded output COMPLETE after bundle upload; QA report contents still require review. Do not equate file transfer with pedagogical quality approval.
 - ChatGPT Action must use the real HTTPS relay URL and matching auth. The OpenAPI placeholder must be replaced before import.
 - Do not send classroom files to hosted storage without explicit consent and appropriate privacy review.
+
+## Worker large-file handling
+The Windows worker downloads PPTX and rendered artifacts to a per-job temporary directory, streams file uploads in bounded 1 MiB blocks, creates ZIP entries from disk files, and computes SHA-256 incrementally. Temporary job files are removed after the job exits. Ensure `VIDEO_WORKER_WORKDIR` points to a disk with sufficient free space for the source deck and generated outputs. The worker rejects absolute and traversal-style artifact names before ZIP packaging.
