@@ -72,6 +72,30 @@ class API(BaseHTTPRequestHandler):
             raise ValueError("request body too large")
         return json.loads(self.rfile.read(size).decode("utf-8"))
 
+
+    def public_job(self, job):
+        return {k: v for k, v in job.items() if k not in ("source_pptx", "job_root")}
+
+    def artifact_rows(self, job):
+        import hashlib
+        root = (Path(job["job_root"]) / "output").resolve()
+        allowed = {".mp4", ".srt", ".csv", ".json", ".txt", ".zip", ".md"}
+        rows = []
+        for item in root.rglob("*"):
+            if not item.is_file() or item.is_symlink() or item.suffix.lower() not in allowed:
+                continue
+            resolved = item.resolve()
+            try:
+                rel = resolved.relative_to(root).as_posix()
+            except ValueError:
+                continue
+            if "bridge_runner.log" in rel:
+                continue
+            aid = hashlib.sha256(rel.encode("utf-8")).hexdigest()[:24]
+            rows.append({"artifact_id": aid, "name": item.name, "relative_path": rel,
+                         "bytes": item.stat().st_size, "download": "/v1/jobs/" + job["job_id"] + "/artifacts/" + aid})
+        return rows
+
     def do_GET(self):
         if not self.auth():
             return self.reply(401, {"error": "unauthorized"})
@@ -80,12 +104,48 @@ class API(BaseHTTPRequestHandler):
             return self.reply(200, {"status": "ok", "runner_exists": RUNNER.is_file(), "bind": "127.0.0.1"})
         if path == "/v1/jobs":
             with LOCK:
-                return self.reply(200, {"jobs": list(JOBS.values())})
-        match = re.fullmatch(r"/v1/jobs/([a-f0-9-]{36})", path)
+                return self.reply(200, {"jobs": [self.public_job(x) for x in JOBS.values()]})
+        artifact_match = re.fullmatch(r"/v1/jobs/([a-f0-9-]{36})/artifacts/([a-f0-9]{24})", path)
+        if artifact_match:
+            with LOCK:
+                job = JOBS.get(artifact_match.group(1))
+            if not job or job.get("phase") != "Render" or job.get("status") not in ("QA_PASSED_REVIEW_REQUIRED", "APPROVED", "RENDERED_UNVERIFIED"):
+                return self.reply(409, {"error": "render_not_ready"})
+            row = next((x for x in self.artifact_rows(job) if x["artifact_id"] == artifact_match.group(2)), None)
+            if not row:
+                return self.reply(404, {"error": "artifact_not_found"})
+            root = (Path(job["job_root"]) / "output").resolve()
+            target = (root / row["relative_path"]).resolve()
+            try:
+                target.relative_to(root)
+            except ValueError:
+                return self.reply(403, {"error": "invalid_artifact_path"})
+            if not target.is_file() or target.is_symlink():
+                return self.reply(404, {"error": "artifact_not_found"})
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(target.stat().st_size))
+            self.send_header("Content-Disposition", 'attachment; filename="' + target.name.replace('"', '') + '"')
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            with target.open("rb") as stream:
+                while True:
+                    chunk = stream.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+            return
+        match = re.fullmatch(r"/v1/jobs/([a-f0-9-]{36})(/artifacts)?", path)
         if match:
             with LOCK:
                 job = JOBS.get(match.group(1))
-            return self.reply(200, job) if job else self.reply(404, {"error": "job_not_found"})
+            if not job:
+                return self.reply(404, {"error": "job_not_found"})
+            if match.group(2):
+                if job.get("phase") != "Render" or job.get("status") not in ("QA_PASSED_REVIEW_REQUIRED", "APPROVED", "RENDERED_UNVERIFIED"):
+                    return self.reply(409, {"error": "render_not_ready"})
+                return self.reply(200, {"artifacts": self.artifact_rows(job)})
+            return self.reply(200, self.public_job(job))
         return self.reply(404, {"error": "not_found"})
 
     def do_POST(self):
