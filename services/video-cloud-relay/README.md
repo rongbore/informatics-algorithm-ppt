@@ -60,3 +60,20 @@ The worker only makes outbound requests. It does not open an inbound port.
 
 ## Worker large-file handling
 The Windows worker downloads PPTX and rendered artifacts to a per-job temporary directory, streams file uploads in bounded 1 MiB blocks, creates ZIP entries from disk files, and computes SHA-256 incrementally. Temporary job files are removed after the job exits. Ensure `VIDEO_WORKER_WORKDIR` points to a disk with sufficient free space for the source deck and generated outputs. The worker rejects absolute and traversal-style artifact names before ZIP packaging.
+
+
+## Production container deployment
+
+The Docker image defaults to `RELAY_ENV=production` and runs as UID/GID 10001. Configure two distinct random tokens before starting it. Use a private persistent volume for `/data` (SQLite and staging files). A host bind mount must be writable by UID 10001; do not grant world-writable permissions. Publish the API only through a TLS reverse proxy; the example binds the host port to loopback.
+
+```sh
+docker build -t video-cloud-relay .
+docker volume create video-relay-data
+docker run --name video-cloud-relay --restart unless-stopped \
+  --env-file /secure/path/relay.env \
+  -v video-relay-data:/data \
+  -p 127.0.0.1:8080:8080 \
+  video-cloud-relay
+```
+
+The container health check calls `/ready`. For S3 storage, this includes bucket accessibility; provider-specific object write/read permissions still need an end-to-end check. Do not run multiple Relay replicas against separate SQLite databases. A production deployment requires real TLS, private storage, configured credentials, and a Windows worker smoke test.

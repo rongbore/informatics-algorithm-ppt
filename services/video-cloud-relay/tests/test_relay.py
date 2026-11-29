@@ -319,6 +319,14 @@ class RelayTests(unittest.TestCase):
         self.assertTrue(header.isascii())
         self.assertEqual(unquote(header.split("''", 1)[1]), filename)
 
+    def test_container_defaults_to_non_root_production_with_readiness(self):
+        dockerfile = (MODULE.parent / "Dockerfile").read_text(encoding="utf-8")
+        self.assertIn("USER 10001:10001", dockerfile)
+        self.assertIn("RELAY_ENV=production", dockerfile)
+        self.assertIn("HEALTHCHECK", dockerfile)
+        self.assertIn("127.0.0.1:8080/ready", dockerfile)
+        self.assertIn("chown 10001:10001 /data", dockerfile)
+
     def test_container_copies_storage_module(self):
         dockerfile = (MODULE.parent / "Dockerfile").read_text(encoding="utf-8")
         self.assertIn("COPY app.py storage.py ./", dockerfile)
