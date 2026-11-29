@@ -1,15 +1,16 @@
 import hashlib
+import http.client
 import json
 import os
 import sys
+import tempfile
 import time
 import threading
 import urllib.error
 import urllib.parse
 import urllib.request
-import uuid
 import zipfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 RELAY = os.environ["RELAY_URL"].rstrip("/")
 WORKER_TOKEN = os.environ["RELAY_WORKER_TOKEN"]
@@ -19,6 +20,8 @@ LOCAL_TOKEN = os.environ["VIDEO_LOCAL_BRIDGE_TOKEN"]
 POLL_SECONDS = int(os.environ.get("VIDEO_WORKER_POLL_SECONDS", "8"))
 ROOT = Path(os.environ.get("VIDEO_WORKER_WORKDIR", "./worker-data")).resolve()
 ROOT.mkdir(parents=True, exist_ok=True)
+CHUNK_SIZE = 1024 * 1024
+
 
 def request(url, token, method="GET", data=None, content_type="application/json", timeout=120):
     headers = {"Authorization": "Bearer " + token}
@@ -32,9 +35,78 @@ def request(url, token, method="GET", data=None, content_type="application/json"
     with urllib.request.urlopen(req, timeout=timeout) as response:
         return response.read(), response.headers
 
+
 def json_request(url, token, method="GET", data=None, timeout=120):
     raw, _ = request(url, token, method, data, timeout=timeout)
     return json.loads(raw.decode("utf-8")) if raw else {}
+
+
+def download_to_file(url, token, destination, timeout=900):
+    """Download a response to disk in bounded blocks instead of buffering it in RAM."""
+    req = urllib.request.Request(url, headers={"Authorization": "Bearer " + token})
+    destination = Path(destination)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with urllib.request.urlopen(req, timeout=timeout) as response:
+        with destination.open("wb") as output:
+            while True:
+                block = response.read(CHUNK_SIZE)
+                if not block:
+                    break
+                output.write(block)
+    return destination
+
+
+def upload_file(url, token, source, content_type, method="PUT", timeout=1800):
+    """Upload a file with Content-Length using bounded reads and HTTP(S)."""
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError("File upload URL must be an absolute HTTP(S) URL")
+    source = Path(source)
+    length = source.stat().st_size
+    target = urllib.parse.urlunsplit(("", "", parsed.path or "/", parsed.query, ""))
+    connection_type = http.client.HTTPSConnection if parsed.scheme == "https" else http.client.HTTPConnection
+    connection = connection_type(parsed.hostname, parsed.port, timeout=timeout)
+    try:
+        connection.putrequest(method, target)
+        connection.putheader("Authorization", "Bearer " + token)
+        connection.putheader("Content-Type", content_type)
+        connection.putheader("Content-Length", str(length))
+        connection.putheader("Connection", "close")
+        connection.endheaders()
+        with source.open("rb") as stream:
+            while True:
+                block = stream.read(CHUNK_SIZE)
+                if not block:
+                    break
+                connection.send(block)
+        response = connection.getresponse()
+        body = response.read()
+        if response.status < 200 or response.status >= 300:
+            raise urllib.error.HTTPError(url, response.status, response.reason, response.headers, None)
+        return body, response.headers
+    finally:
+        connection.close()
+
+
+def sha256_file(path):
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as stream:
+        while True:
+            block = stream.read(CHUNK_SIZE)
+            if not block:
+                break
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def safe_archive_name(name):
+    """Reject absolute or traversal paths before adding a bridge artifact to ZIP."""
+    normalized = str(name).replace("\\", "/")
+    path = PurePosixPath(normalized)
+    if not normalized or path.is_absolute() or any(part in ("", ".", "..") for part in path.parts):
+        raise ValueError("Unsafe artifact name in local bridge response")
+    return path.as_posix()
+
 
 def wait_job(job_id, terminal, timeout=7200):
     end = time.time() + timeout
@@ -44,6 +116,7 @@ def wait_job(job_id, terminal, timeout=7200):
             return state
         time.sleep(3)
     raise TimeoutError("Local video engine job timed out")
+
 
 def process(job):
     jid, lease = job["job_id"], job["lease_id"]
@@ -66,51 +139,77 @@ def process(job):
     heartbeat_thread = threading.Thread(target=heartbeat_loop, daemon=True)
     heartbeat_thread.start()
     try:
-        # Renew immediately so large source downloads do not consume the initial lease window.
+        # Renew immediately so source transfer does not consume the initial lease window.
         json_request(RELAY + "/v1/worker/jobs/" + jid + "/heartbeat?" + lease_query +
                      "&progress=1&message=Worker%20started",
                      WORKER_TOKEN, method="POST", data={})
-        source_url = RELAY + job["download_path"] + "?" + lease_query
-        raw, _ = request(source_url, WORKER_TOKEN)
-        local_upload_url = LOCAL + "/v1/uploads?" + urllib.parse.urlencode({"filename": job["filename"]})
-        upload_result, _ = request(local_upload_url, LOCAL_TOKEN, "POST", raw,
-                                   "application/vnd.openxmlformats-officedocument.presentationml.presentation", timeout=600)
-        upload_id = json.loads(upload_result.decode())["upload_id"]
 
-        prepared = json_request(LOCAL + "/v1/jobs/prepare", LOCAL_TOKEN, "POST", {
-            "upload_id": upload_id,
-            "narration": payload["narration"],
-            "tts_provider": payload.get("tts_provider", "local")
-        })
-        prep_state = wait_job(prepared["job_id"], {"PREPARE_COMPLETE", "INCOMPLETE"})
-        if prep_state["status"] != "PREPARE_COMPLETE":
-            raise RuntimeError("Local Prepare failed")
-        if lease_lost.is_set():
-            raise RuntimeError("Worker lease lost; refusing to continue")
+        # Keep source, intermediate artifacts and ZIP on disk; never read whole files into RAM.
+        with tempfile.TemporaryDirectory(prefix="video-job-", dir=str(ROOT)) as temp_dir:
+            work = Path(temp_dir)
+            source_path = work / "source.pptx"
+            source_url = RELAY + job["download_path"] + "?" + lease_query
+            download_to_file(source_url, WORKER_TOKEN, source_path, timeout=900)
 
-        rendered = json_request(LOCAL + "/v1/jobs/render", LOCAL_TOKEN, "POST", {
-            "prepare_job_id": prepared["job_id"],
-            "alignment_decisions": payload["alignment_decisions"],
-            "storyboard": payload["storyboard"]
-        })
-        render_state = wait_job(rendered["job_id"], {"COMPLETE", "QA_PASSED_REVIEW_REQUIRED",
-                                                       "APPROVED", "RENDERED_UNVERIFIED", "INCOMPLETE"})
-        if render_state["status"] not in ("COMPLETE", "QA_PASSED_REVIEW_REQUIRED", "APPROVED", "RENDERED_UNVERIFIED"):
-            raise RuntimeError("Local Render failed")
-        if lease_lost.is_set():
-            raise RuntimeError("Worker lease lost; refusing artifact upload")
+            local_upload_url = LOCAL + "/v1/uploads?" + urllib.parse.urlencode({"filename": job["filename"]})
+            upload_result, _ = upload_file(
+                local_upload_url, LOCAL_TOKEN, source_path,
+                "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                method="POST", timeout=900
+            )
+            upload_id = json.loads(upload_result.decode("utf-8"))["upload_id"]
 
-        rows = json_request(LOCAL + "/v1/jobs/" + rendered["job_id"] + "/artifacts", LOCAL_TOKEN)["artifacts"]
-        bundle = ROOT / (jid + ".zip")
-        with zipfile.ZipFile(bundle, "w", zipfile.ZIP_DEFLATED) as z:
-            for row in rows:
-                data, _ = request(LOCAL + row["download"], LOCAL_TOKEN, timeout=900)
-                z.writestr(row["name"], data)
-        digest = hashlib.sha256(bundle.read_bytes()).hexdigest()
-        artifact_url = RELAY + "/v1/worker/jobs/" + jid + "/artifact?" + lease_query + "&sha256=" + digest
-        request(artifact_url, WORKER_TOKEN, "PUT", bundle.read_bytes(), "application/zip", timeout=1800)
-        json_request(RELAY + "/v1/worker/jobs/" + jid + "/complete?" + lease_query, WORKER_TOKEN, "POST", {})
-        print("Completed job", jid, "bundle", bundle)
+            prepared = json_request(LOCAL + "/v1/jobs/prepare", LOCAL_TOKEN, "POST", {
+                "upload_id": upload_id,
+                "narration": payload["narration"],
+                "tts_provider": payload.get("tts_provider", "local")
+            })
+            prep_state = wait_job(prepared["job_id"], {"PREPARE_COMPLETE", "INCOMPLETE"})
+            if prep_state["status"] != "PREPARE_COMPLETE":
+                raise RuntimeError("Local Prepare failed")
+            if lease_lost.is_set():
+                raise RuntimeError("Worker lease lost; refusing to continue")
+
+            rendered = json_request(LOCAL + "/v1/jobs/render", LOCAL_TOKEN, "POST", {
+                "prepare_job_id": prepared["job_id"],
+                "alignment_decisions": payload["alignment_decisions"],
+                "storyboard": payload["storyboard"]
+            })
+            render_state = wait_job(rendered["job_id"], {
+                "COMPLETE", "QA_PASSED_REVIEW_REQUIRED", "APPROVED",
+                "RENDERED_UNVERIFIED", "INCOMPLETE"
+            })
+            if render_state["status"] not in (
+                "COMPLETE", "QA_PASSED_REVIEW_REQUIRED", "APPROVED", "RENDERED_UNVERIFIED"
+            ):
+                raise RuntimeError("Local Render failed")
+            if lease_lost.is_set():
+                raise RuntimeError("Worker lease lost; refusing artifact upload")
+
+            rows = json_request(
+                LOCAL + "/v1/jobs/" + rendered["job_id"] + "/artifacts", LOCAL_TOKEN
+            )["artifacts"]
+            bundle = work / (jid + ".zip")
+            with zipfile.ZipFile(bundle, "w", zipfile.ZIP_DEFLATED) as archive:
+                for index, row in enumerate(rows):
+                    artifact_path = work / ("artifact-" + str(index) + ".bin")
+                    download_to_file(LOCAL + row["download"], LOCAL_TOKEN, artifact_path, timeout=900)
+                    archive.write(artifact_path, arcname=safe_archive_name(row["name"]))
+                    artifact_path.unlink()
+
+            if lease_lost.is_set():
+                raise RuntimeError("Worker lease lost; refusing artifact upload")
+            digest = sha256_file(bundle)
+            artifact_url = (
+                RELAY + "/v1/worker/jobs/" + jid + "/artifact?" + lease_query + "&sha256=" + digest
+            )
+            upload_file(artifact_url, WORKER_TOKEN, bundle, "application/zip", method="PUT", timeout=1800)
+            json_request(
+                RELAY + "/v1/worker/jobs/" + jid + "/complete?" + lease_query,
+                WORKER_TOKEN, "POST", {}
+            )
+            print("Completed job", jid, "bundle uploaded; temporary files cleaned")
+
     except Exception as exc:
         if not lease_lost.is_set():
             try:
@@ -124,11 +223,13 @@ def process(job):
         stop_heartbeat.set()
         heartbeat_thread.join(timeout=2)
 
+
 def main():
     while True:
         try:
             result = json_request(RELAY + "/v1/worker/jobs/claim?" +
-                                  urllib.parse.urlencode({"worker_id": WORKER_ID}), WORKER_TOKEN, method="POST", data={})
+                                  urllib.parse.urlencode({"worker_id": WORKER_ID}),
+                                  WORKER_TOKEN, method="POST", data={})
             job = result.get("job")
             if not job:
                 time.sleep(POLL_SECONDS)
@@ -141,6 +242,7 @@ def main():
         except Exception as exc:
             print("Relay polling error:", repr(exc), file=sys.stderr)
             time.sleep(POLL_SECONDS)
+
 
 if __name__ == "__main__":
     main()
