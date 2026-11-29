@@ -3,9 +3,11 @@ on:
   push:
     paths:
       - "services/video-cloud-relay/**"
+      - ".github/workflows/video-cloud-relay.yml"
   pull_request:
     paths:
       - "services/video-cloud-relay/**"
+      - ".github/workflows/video-cloud-relay.yml"
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -21,3 +23,30 @@ jobs:
       - name: Run relay tests
         working-directory: services/video-cloud-relay
         run: python -m unittest discover -s tests -v
+  container-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      RELAY_USER_TOKEN: ci-only-user-token-not-a-real-secret-123456
+      RELAY_WORKER_TOKEN: ci-only-worker-token-not-a-real-secret-654321
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build production image
+        run: docker build -t relay-smoke services/video-cloud-relay
+      - name: Start production container
+        run: |
+          docker volume create relay-smoke-data
+          docker run -d --name relay-smoke -p 127.0.0.1:18080:8080 \
+            -e RELAY_USER_TOKEN -e RELAY_WORKER_TOKEN \
+            -e RELAY_UPLOAD_CHUNK_BYTES=64 \
+            -v relay-smoke-data:/data relay-smoke
+      - name: Verify HTTP task lifecycle
+        run: python3 services/video-cloud-relay/container_smoke.py
+      - name: Collect container logs
+        if: always()
+        run: docker logs relay-smoke || true
+      - name: Clean test resources
+        if: always()
+        run: |
+          docker rm -f relay-smoke || true
+          docker volume rm relay-smoke-data || true
