@@ -55,6 +55,17 @@ def update_job(job_id, **changes):
     persist_job(snapshot)
 
 
+
+def find_job_by_idempotency_key(key):
+    """Return an existing durable job for a caller-supplied phase key."""
+    if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9._:-]{1,160}", key):
+        raise ValueError("idempotency_key must contain 1-160 safe characters")
+    with LOCK:
+        for item in JOBS.values():
+            if item.get("idempotency_key") == key:
+                return dict(item)
+    return None
+
 def utcnow():
     return datetime.now(timezone.utc).isoformat()
 
@@ -221,6 +232,10 @@ class API(BaseHTTPRequestHandler):
 
             data = self.read_json()
             if path == "/v1/jobs/prepare":
+                idempotency_key = data.get("idempotency_key", "")
+                existing = find_job_by_idempotency_key(idempotency_key)
+                if existing:
+                    return self.reply(200, self.public_job(existing))
                 upload_id = data.get("upload_id", "")
                 if not re.fullmatch(r"[a-f0-9-]{36}", upload_id):
                     return self.reply(400, {"error": "invalid_upload_id"})
@@ -246,7 +261,8 @@ class API(BaseHTTPRequestHandler):
                 args = ["-Phase", "Prepare", "-Pptx", str(found[0]), "-OutputDir", str(output),
                         "-NarrationJson", str(narration_file), "-TtsProvider", provider]
                 job = {"job_id": job_id, "phase": "Prepare", "status": "QUEUED",
-                       "created_at": utcnow(), "source_pptx": str(found[0]), "job_root": str(job_root)}
+                       "created_at": utcnow(), "source_pptx": str(found[0]), "job_root": str(job_root),
+                       "idempotency_key": idempotency_key}
                 with LOCK:
                     JOBS[job_id] = job
                 persist_job(job)
@@ -254,6 +270,10 @@ class API(BaseHTTPRequestHandler):
                 return self.reply(202, self.public_job(job))
 
             if path == "/v1/jobs/render":
+                idempotency_key = data.get("idempotency_key", "")
+                existing = find_job_by_idempotency_key(idempotency_key)
+                if existing:
+                    return self.reply(200, self.public_job(existing))
                 previous_id = data.get("prepare_job_id", "")
                 with LOCK:
                     previous = JOBS.get(previous_id)
@@ -274,7 +294,8 @@ class API(BaseHTTPRequestHandler):
                         "-OutputDir", str(job_root / "output"),
                         "-AlignmentDecisions", str(dfile), "-StoryboardJson", str(sfile)]
                 job = {"job_id": job_id, "phase": "Render", "status": "QUEUED",
-                       "created_at": utcnow(), "source_pptx": previous["source_pptx"], "job_root": str(job_root)}
+                       "created_at": utcnow(), "source_pptx": previous["source_pptx"], "job_root": str(job_root),
+                       "idempotency_key": idempotency_key}
                 with LOCK:
                     JOBS[job_id] = job
                 persist_job(job)
