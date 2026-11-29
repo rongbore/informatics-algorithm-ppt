@@ -12,6 +12,7 @@ import uuid
 import zipfile
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import StreamingResponse
@@ -105,6 +106,20 @@ def valid_pptx_file(path: Path):
             return "ppt/presentation.xml" in names and z.testzip() is None
     except (zipfile.BadZipFile, OSError):
         return False
+
+def stream_object(reader):
+    """Read bounded binary blocks and release the storage reader."""
+    try:
+        while True:
+            block = reader.read(1024 * 1024)
+            if not block:
+                break
+            yield block
+    finally:
+        reader.close()
+
+def attachment_header(filename: str):
+    return "attachment; filename*=UTF-8''" + quote(filename, safe="")
 
 @app.get("/health")
 def health():
@@ -293,9 +308,9 @@ def worker_source(job_id: str, lease_id: str, worker_id: str, authorization: str
     with connect() as c:
         row = worker_job(c, job_id, lease_id, worker_id)
     reader = STORAGE.open_reader(f"{job_id}/source.pptx")
-    return StreamingResponse(reader,
+    return StreamingResponse(stream_object(reader),
         media_type="application/vnd.openxmlformats-officedocument.presentationml.presentation",
-        headers={"Content-Disposition": f'attachment; filename="{row["filename"]}"'})
+        headers={"Content-Disposition": attachment_header(row["filename"])})
 
 @app.post("/v1/worker/jobs/{job_id}/heartbeat")
 def heartbeat(job_id: str, lease_id: str, worker_id: str, progress: int = 0, message: str = "",
@@ -406,5 +421,5 @@ def get_artifact(job_id: str, authorization: str | None = Header(default=None)):
     if row["status"] != "DELIVERABLE_READY" or not row["artifact_name"]:
         raise HTTPException(409, "artifacts_not_ready")
     reader = STORAGE.open_reader(f"{job_id}/{row['artifact_name']}")
-    return StreamingResponse(reader, media_type="application/zip",
-        headers={"Content-Disposition": f'attachment; filename="video-job-{job_id}.zip"'})
+    return StreamingResponse(stream_object(reader), media_type="application/zip",
+        headers={"Content-Disposition": attachment_header(f"video-job-{job_id}.zip")})
