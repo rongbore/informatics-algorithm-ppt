@@ -14,6 +14,7 @@ from typing import Any
 
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse
+from storage import LocalPrivateStorage
 from pydantic import BaseModel, Field
 
 DATA = Path(os.environ.get("RELAY_DATA_DIR", "./relay-data")).resolve()
@@ -22,6 +23,9 @@ USER_TOKEN = os.environ.get("RELAY_USER_TOKEN", "")
 WORKER_TOKEN = os.environ.get("RELAY_WORKER_TOKEN", "")
 MAX_UPLOAD = int(os.environ.get("RELAY_MAX_UPLOAD_BYTES", "524288000"))
 MAX_ACTIVE = int(os.environ.get("RELAY_MAX_ACTIVE_JOBS", "2"))
+CHUNK_SIZE = int(os.environ.get("RELAY_UPLOAD_CHUNK_BYTES", str(8 * 1024 * 1024)))
+STORAGE = LocalPrivateStorage(DATA / "private-objects")
+STAGING = DATA / "upload-staging"
 LEASE_SECONDS = int(os.environ.get("RELAY_JOB_LEASE_SECONDS", "180"))
 ID_RE = re.compile(r"^[a-f0-9-]{36}$")
 
@@ -51,6 +55,9 @@ def connect():
       created REAL NOT NULL, updated REAL NOT NULL, idempotency_key TEXT NOT NULL,
       artifact_name TEXT, artifact_sha256 TEXT,
       UNIQUE(owner,idempotency_key))""")
+    c.execute("""CREATE TABLE IF NOT EXISTS upload_chunks(
+      job_id TEXT NOT NULL, chunk_index INTEGER NOT NULL, size_bytes INTEGER NOT NULL,
+      sha256 TEXT NOT NULL, PRIMARY KEY(job_id,chunk_index))""")
     return c
 
 def require_token(header: str | None, expected: str):
@@ -127,11 +134,97 @@ async def upload_pptx(job_id: str, request: Request, authorization: str | None =
             raise HTTPException(409, "upload_not_expected")
         if len(raw) != row["size_bytes"] or not hmac.compare_digest(digest, row["sha256"]):
             raise HTTPException(400, "upload_integrity_mismatch")
-        folder = DATA / "objects" / job_id
-        folder.mkdir(parents=True, exist_ok=True)
-        (folder / "source.pptx").write_bytes(raw)
+        STORAGE.put_bytes(f"{job_id}/source.pptx", raw)
         c.execute("UPDATE jobs SET status='QUEUED',updated=? WHERE id=?", (time.time(), job_id))
     return {"job_id": job_id, "status": "QUEUED"}
+
+@app.get("/v1/jobs/{job_id}/upload/status")
+def upload_status(job_id: str, authorization: str | None = Header(default=None)):
+    user_auth(authorization)
+    owner = hashlib.sha256(USER_TOKEN.encode()).hexdigest()
+    with connect() as c:
+        row = c.execute("SELECT size_bytes,status FROM jobs WHERE id=? AND owner=?", (job_id, owner)).fetchone()
+        if not row:
+            raise HTTPException(404, "job_not_found")
+        chunks = c.execute("SELECT chunk_index,size_bytes,sha256 FROM upload_chunks WHERE job_id=? ORDER BY chunk_index", (job_id,)).fetchall()
+    return {"job_id": job_id, "status": row["status"], "chunk_size_bytes": CHUNK_SIZE,
+            "expected_chunks": (row["size_bytes"] + CHUNK_SIZE - 1) // CHUNK_SIZE,
+            "received_chunks": [{"index": x["chunk_index"], "size_bytes": x["size_bytes"], "sha256": x["sha256"]} for x in chunks]}
+
+@app.put("/v1/jobs/{job_id}/upload/chunks/{chunk_index}")
+async def upload_chunk(job_id: str, chunk_index: int, request: Request,
+                       x_chunk_sha256: str = Header(),
+                       authorization: str | None = Header(default=None)):
+    user_auth(authorization)
+    owner = hashlib.sha256(USER_TOKEN.encode()).hexdigest()
+    with connect() as c:
+        row = c.execute("SELECT size_bytes,status FROM jobs WHERE id=? AND owner=?", (job_id, owner)).fetchone()
+        if not row:
+            raise HTTPException(404, "job_not_found")
+        if row["status"] != "AWAITING_UPLOAD":
+            raise HTTPException(409, "upload_not_expected")
+        total = (row["size_bytes"] + CHUNK_SIZE - 1) // CHUNK_SIZE
+        if chunk_index < 0 or chunk_index >= total:
+            raise HTTPException(400, "invalid_chunk_index")
+        expected_size = min(CHUNK_SIZE, row["size_bytes"] - chunk_index * CHUNK_SIZE)
+    raw = await request.body()
+    if len(raw) != expected_size:
+        raise HTTPException(400, "chunk_size_mismatch")
+    digest = hashlib.sha256(raw).hexdigest()
+    if not hmac.compare_digest(digest, x_chunk_sha256):
+        raise HTTPException(400, "chunk_integrity_mismatch")
+    folder = STAGING / job_id
+    folder.mkdir(parents=True, exist_ok=True)
+    temp_path = folder / f"{chunk_index}.part.tmp"
+    final_path = folder / f"{chunk_index}.part"
+    temp_path.write_bytes(raw)
+    os.replace(temp_path, final_path)
+    with connect() as c:
+        c.execute("INSERT INTO upload_chunks(job_id,chunk_index,size_bytes,sha256) VALUES(?,?,?,?) ON CONFLICT(job_id,chunk_index) DO UPDATE SET size_bytes=excluded.size_bytes,sha256=excluded.sha256",
+                  (job_id, chunk_index, len(raw), digest))
+    return {"job_id": job_id, "chunk_index": chunk_index, "size_bytes": len(raw), "sha256": digest}
+
+@app.post("/v1/jobs/{job_id}/upload/complete")
+def complete_chunked_upload(job_id: str, authorization: str | None = Header(default=None)):
+    user_auth(authorization)
+    owner = hashlib.sha256(USER_TOKEN.encode()).hexdigest()
+    with connect() as c:
+        c.execute("BEGIN IMMEDIATE")
+        row = c.execute("SELECT * FROM jobs WHERE id=? AND owner=?", (job_id, owner)).fetchone()
+        if not row:
+            raise HTTPException(404, "job_not_found")
+        if row["status"] != "AWAITING_UPLOAD":
+            raise HTTPException(409, "upload_not_expected")
+        total = (row["size_bytes"] + CHUNK_SIZE - 1) // CHUNK_SIZE
+        chunks = c.execute("SELECT chunk_index,size_bytes,sha256 FROM upload_chunks WHERE job_id=? ORDER BY chunk_index", (job_id,)).fetchall()
+        if len(chunks) != total or [x["chunk_index"] for x in chunks] != list(range(total)):
+            raise HTTPException(409, "upload_chunks_incomplete")
+        folder = STAGING / job_id
+        digest = hashlib.sha256()
+        size = 0
+        assembled = bytearray()
+        for index, chunk in enumerate(chunks):
+            part = folder / f"{index}.part"
+            if not part.is_file():
+                raise HTTPException(409, "upload_chunk_missing")
+            raw = part.read_bytes()
+            if len(raw) != chunk["size_bytes"] or not hmac.compare_digest(hashlib.sha256(raw).hexdigest(), chunk["sha256"]):
+                raise HTTPException(400, "stored_chunk_integrity_mismatch")
+            assembled.extend(raw)
+            digest.update(raw)
+            size += len(raw)
+        if size != row["size_bytes"] or not hmac.compare_digest(digest.hexdigest(), row["sha256"]):
+            raise HTTPException(400, "upload_integrity_mismatch")
+        raw_all = bytes(assembled)
+        if not valid_pptx(raw_all):
+            raise HTTPException(400, "invalid_pptx_package")
+        STORAGE.put_bytes(f"{job_id}/source.pptx", raw_all)
+        c.execute("UPDATE jobs SET status='QUEUED',updated=? WHERE id=?", (time.time(), job_id))
+        c.execute("DELETE FROM upload_chunks WHERE job_id=?", (job_id,))
+    for part in (STAGING / job_id).glob("*"):
+        part.unlink(missing_ok=True)
+    (STAGING / job_id).rmdir()
+    return {"job_id": job_id, "status": "QUEUED", "sha256": digest.hexdigest()}
 
 @app.post("/v1/worker/jobs/claim")
 def claim_job(worker_id: str, authorization: str | None = Header(default=None)):
@@ -164,7 +257,7 @@ def worker_source(job_id: str, lease_id: str, worker_id: str, authorization: str
     worker_auth(authorization)
     with connect() as c:
         row = worker_job(c, job_id, lease_id, worker_id)
-    return FileResponse(DATA / "objects" / job_id / "source.pptx",
+    return FileResponse(STORAGE.get_path(f"{job_id}/source.pptx"),
                         media_type="application/vnd.openxmlformats-officedocument.presentationml.presentation",
                         filename=row["filename"])
 
@@ -197,9 +290,7 @@ async def upload_artifact(job_id: str, lease_id: str, worker_id: str, request: R
         raise HTTPException(400, "artifact_must_be_zip_bundle")
     with connect() as c:
         worker_job(c, job_id, lease_id, worker_id)
-        folder = DATA / "objects" / job_id
-        folder.mkdir(parents=True, exist_ok=True)
-        (folder / "delivery.zip").write_bytes(raw)
+        STORAGE.put_bytes(f"{job_id}/delivery.zip", raw)
         c.execute("UPDATE jobs SET status='DELIVERABLE_READY',progress=100,message='Artifact uploaded; QA requires review',artifact_name='delivery.zip',artifact_sha256=?,updated=? WHERE id=?",
                   (sha256, time.time(), job_id))
     return {"job_id": job_id, "status": "QA_PENDING_REVIEW", "sha256": sha256}
@@ -260,5 +351,5 @@ def get_artifact(job_id: str, authorization: str | None = Header(default=None)):
         raise HTTPException(404, "job_not_found")
     if row["status"] != "DELIVERABLE_READY" or not row["artifact_name"]:
         raise HTTPException(409, "artifacts_not_ready")
-    path = DATA / "objects" / job_id / row["artifact_name"]
+    path = STORAGE.get_path(f"{job_id}/{row['artifact_name']}")
     return FileResponse(path, media_type="application/zip", filename=f"video-job-{job_id}.zip")
