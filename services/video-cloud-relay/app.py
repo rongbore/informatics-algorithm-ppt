@@ -370,7 +370,11 @@ def fail_job(job_id: str, lease_id: str, worker_id: str, reason: str = "worker_f
              authorization: str | None = Header(default=None)):
     worker_auth(authorization)
     with connect() as c:
-        worker_job(c, job_id, lease_id, worker_id)
+        row = worker_job(c, job_id, lease_id, worker_id)
+        # A stored artifact is already deliverable; a late failure report must not downgrade it.
+        if row["artifact_name"] or row["status"] == "DELIVERABLE_READY":
+            return {"job_id": job_id, "status": "DELIVERABLE_READY",
+                    "message": "artifact already stored; pedagogical QA remains pending"}
         c.execute("UPDATE jobs SET status='FAILED',message=?,updated=? WHERE id=?",
                   (reason[:240], time.time(), job_id))
     return {"job_id": job_id, "status": "FAILED"}
