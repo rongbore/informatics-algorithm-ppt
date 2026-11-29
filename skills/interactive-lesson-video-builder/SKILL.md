@@ -1,12 +1,12 @@
 ---
 name: interactive-lesson-video-builder
-version: 3.0.0-beta.1
+version: 3.1.0-beta.1
 description: Single-upload, full-course AI teaching-video production. Automatically inspects PPTX, writes narration, plans scenes, synthesizes speech, aligns verified visual regions to measured audio time, renders MP4 and reports QA.
 ---
 
 # Interactive Lesson Video Builder — Active Skill
 
-Use the V2.4.1 source-audited media engine, V2.6 single-upload orchestration contract and V3.0 Azure voice + algorithm-animation extensions. V2.2/V2.3 compatibility assets remain preserved and must never be overwritten.
+Use the V2.4.1 source-audited media engine, V2.6 single-upload orchestration contract and V3.0 source-grounded algorithm-animation extensions, with V3.1 Tencent-first/local-offline TTS. V2.2/V2.3 compatibility assets remain preserved and must never be overwritten.
 
 ## One-upload user contract
 
@@ -15,8 +15,8 @@ Use the V2.4.1 source-audited media engine, V2.6 single-upload orchestration con
 Use these defaults unless the user explicitly overrides them:
 - Language: Simplified Chinese when the source is Chinese; otherwise follow the source language.
 - Audience: middle-school informatics/algorithm learners when the deck is an informatics lesson; infer other audiences from the deck.
-- Teaching voice: Azure AI Speech `zh-CN-YunjianNeural`, default `sports-commentary-excited`; audition `sports-commentary` as the balanced A/B profile.
-- TTS provider: Azure AI Speech; do not silently fall back to Edge/eSpeak when Azure is selected.
+- Teaching voice: use the V3.1 Mandarin neural-TTS pipeline with the `coach_clear` mastering profile by default. Prioritize clear articulation, stable loudness and natural pacing; do not claim coach-quality expression until a human has listened.
+- TTS provider: Tencent Cloud `TextToVoice` only when the free-tier safeguards are explicitly satisfied; otherwise use the configured local offline sherpa-onnx fallback. Never enable postpaid billing or silently switch to Azure/Edge.
 - Video output: 1920×1080 at 30 FPS unless the source or user explicitly requires otherwise.
 - Preserve original slide order, terminology, facts, examples, formulas, code, diagrams, constraints and teacher notes.
 - Output: full-course MP4, SRT, narration script, storyboard, measured timeline, source/alignment audit, QA report and a ZIP production package.
@@ -27,14 +27,14 @@ Ask a question only if the PPTX cannot be opened or a truly blocking preference 
 
 ## Executable production workflow
 
-The active Skill must invoke `scripts/run_video_builder_v2_6.ps1` in the V2.4 engine directory with `-TtsProvider azure -AzureVoiceProfile coach_excited`. The user still supplies only the PPTX; narration JSON, verified alignment decisions and storyboard JSON are authored internally by the Skill agent and stored in the run workspace. Azure credentials are configured in the local environment or GitHub Actions Secrets (`AZURE_SPEECH_KEY`, `AZURE_SPEECH_REGION`; optional `AZURE_SPEECH_ENDPOINT`). Never put keys in source files, prompts, chat messages or commits. If credentials are missing, stop the Azure audio stages and mark the run INCOMPLETE; do not substitute a different provider.
+The active Skill must invoke `scripts/run_video_builder_v2_6.ps1` in the V2.4 engine directory with `-TtsProvider tencent`. The user still supplies only the PPTX; narration JSON, verified alignment decisions and storyboard JSON are authored internally by the Skill agent and stored in the run workspace. Tencent synthesis is permitted only when `TENCENT_TTS_ALLOW_FREE_TIER=true`, `TENCENT_TTS_POSTPAID_DISABLED=true`, valid credentials and a positive character budget are configured, and postpaid billing has been independently disabled in the Tencent console. Otherwise use the configured local offline sherpa-onnx fallback. If neither guarded Tencent nor local synthesis is available, stop and mark the run INCOMPLETE. Never put credentials in source files, prompts, chat messages or commits.
 
 1. Create a unique run workspace for the uploaded PPTX.
 2. Inspect the complete deck and write the narration event JSON using `prompts/lesson_narration_compiler_v2_4.md`.
 3. Invoke the runner with `-Phase Prepare`, the PPTX, workspace and agent-authored narration JSON. This exports slides, extracts native regions, generates TTS and measured timing, and prepares the machine-hashed alignment context.
 4. Read the alignment context and matching slide previews. Use the alignment planner and independent verifier prompts to create the verified alignment decisions JSON. Use `prompts/storyboard_compiler_v2_6.md` to author the storyboard JSON. The user must not be asked to prepare these files.
 5. Invoke the runner with `-Phase Render`, the same PPTX/workspace, and the internally generated decisions/storyboard, retaining `-TtsProvider azure -AzureVoiceProfile coach_excited`. It finalizes and compiles alignment, renders and validates an internal representative pilot, then renders and validates the full course.
-6. For a source-verified four-exercise DSU deck, run `detect_dsu_deck_v30.py`, `build_dsu_v30_animations.py`, synthesize each animation narration cue with Azure, render one state frame per measured cue using `render_dsu_animation_chapters_v30.py`, and insert the four narrated chapters after their matching exercise sections with `compose_full_course_v30.py`. Rebuild the SRT using the same insertion offsets. Do not run the DSU profile on a generic or mismatched deck.
+6. For a source-verified four-exercise DSU deck, run `detect_dsu_deck_v30.py`, `build_dsu_v30_animations.py`, synthesize each animation narration cue through the same guarded Tencent-first/local-fallback V3.1 router, render one state frame per measured cue using `render_dsu_animation_chapters_v30.py`, and insert the four narrated chapters after their matching exercise sections with `compose_full_course_v30.py`. Rebuild the SRT using the same insertion offsets. Do not run the DSU profile on a generic or mismatched deck.
 7. Package the final 1080p MP4, synchronized SRT, four animation chapters, editable frame assets, voice profiles, narration, storyboard, measured timing, source audit and QA report.
 8. Verify that the delivery manifest says `status=COMPLETE`, the final MP4 and ZIP exist, the full validation report exists, and the subtitle duration matches the final video before presenting download links. If any required stage fails, report `INCOMPLETE` and deliver diagnostics only; never claim completion.
 
@@ -101,7 +101,9 @@ The Skill must check prerequisites at run start: Python 3.10+, PowerPoint on Win
 V2.2 and V2.3 scripts, outputs, caches and historical artifacts remain intact. V2.4 remains the source-audited engine. V2.6 changes the user workflow to single-upload, full-course automatic production without weakening the engine's integrity checks.
 
 
-## V3.0 Azure coach voice and DSU animation extension
+## V3.0 legacy Azure coach voice and DSU animation extension
+
+Azure is an explicit legacy provider only. It is not the active default; use it only when the user explicitly selects Azure.
 
 ### Azure voice audition
 - Use Azure AI Speech voice `zh-CN-YunjianNeural`.
