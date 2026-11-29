@@ -68,6 +68,54 @@ paths:
         "200": { description: Upload verified and job queued }
         "400": { description: Invalid PPTX or integrity mismatch }
         "409": { description: Upload is not expected for this job }
+  /v1/jobs/{job_id}/upload/status:
+    get:
+      operationId: getPptxUploadStatus
+      summary: Get received chunk indexes to resume an interrupted PPTX upload
+      parameters:
+        - in: path
+          name: job_id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: Chunk size, expected count and received chunk hashes }
+  /v1/jobs/{job_id}/upload/chunks/{chunk_index}:
+    put:
+      operationId: uploadPptxChunk
+      summary: Upload or replace one verified PPTX chunk
+      parameters:
+        - in: path
+          name: job_id
+          required: true
+          schema: { type: string, format: uuid }
+        - in: path
+          name: chunk_index
+          required: true
+          schema: { type: integer, minimum: 0 }
+        - in: header
+          name: X-Chunk-Sha256
+          required: true
+          schema: { type: string, pattern: "^[a-f0-9]{64}$" }
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: { type: string, format: binary }
+      responses:
+        "200": { description: Chunk received and hash verified }
+        "400": { description: Chunk size or hash mismatch }
+  /v1/jobs/{job_id}/upload/complete:
+    post:
+      operationId: completeChunkedPptxUpload
+      summary: Verify all chunks and enqueue the PPTX job
+      parameters:
+        - in: path
+          name: job_id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: All chunks and full PPTX hash verified; job queued }
+        "409": { description: One or more chunks are missing }
   /v1/jobs/{job_id}:
     get:
       operationId: getVideoJob
