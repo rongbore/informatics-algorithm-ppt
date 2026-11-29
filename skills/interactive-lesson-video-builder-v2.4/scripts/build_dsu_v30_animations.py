@@ -1,14 +1,40 @@
 #!/usr/bin/env python3
 """Build source-hash-bound 1080p state frames and preview MP4s for the four DSU exercises."""
-import argparse,hashlib,json,math,subprocess,tempfile,shutil
+import argparse,hashlib,json,math,subprocess,tempfile,shutil,os
 from pathlib import Path
 from pptx import Presentation
 from PIL import Image,ImageDraw,ImageFont
 W,H,FPS=1920,1080,30
-FONT='/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc'
-BOLD='/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc'
+def _first_existing(paths):
+ for candidate in paths:
+  if candidate and Path(candidate).is_file():
+   return str(Path(candidate))
+ return None
+
+def resolve_font_paths(env=None):
+ env=os.environ if env is None else env
+ windows_fonts=os.path.join(env.get("WINDIR",r"C:\Windows"),"Fonts")
+ font=_first_existing([
+  env.get("VIDEO_BUILDER_FONT_FILE","").strip(),
+  os.path.join(windows_fonts,"msyh.ttc"),
+  "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+  "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+ ])
+ if font is None:
+  raise RuntimeError("No Chinese-capable font found. On Windows install Microsoft YaHei or set VIDEO_BUILDER_FONT_FILE to C:\\Windows\\Fonts\\msyh.ttc.")
+ regular_override=env.get("VIDEO_BUILDER_FONT_FILE","").strip()
+ bold=_first_existing([
+  env.get("VIDEO_BUILDER_FONT_BOLD_FILE","").strip(),
+  os.path.join(windows_fonts,"msyhbd.ttc"),
+  regular_override,
+  "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
+  "/usr/share/fonts/truetype/noto/NotoSansCJK-Bold.ttc",
+ ]) or font
+ return font,bold
+
+FONT,BOLD=resolve_font_paths()
 NAVY=(35,75,107);INK=(38,52,69);BLUE=(59,95,152);GREEN=(65,130,100);GOLD=(246,184,73);PALE=(232,244,251);WHITE=(255,255,255);BG=(250,250,250);MUTED=(100,116,139)
-def F(n,b=False):return ImageFont.truetype(BOLD if b and Path(BOLD).exists() else FONT,n)
+def F(n,b=False):return ImageFont.truetype(BOLD if b else FONT,n)
 def sha(p):return hashlib.sha256(Path(p).read_bytes()).hexdigest()
 def run(a):subprocess.run(a,check=True,capture_output=True)
 def canvas(title,subtitle,step,total,caption):
@@ -58,7 +84,7 @@ def save_frames(frames,out,meta):
   run(['ffmpeg','-v','error','-y','-f','concat','-safe','0','-i',str(lst),'-vf','fps=30,format=yuv420p','-c:v','libx264','-preset','veryfast','-crf','20','-movflags','+faststart',str(out)])
  pr=json.loads(subprocess.run(['ffprobe','-v','error','-show_streams','-show_format','-of','json',str(out)],capture_output=True,text=True,check=True).stdout);v=next(x for x in pr['streams'] if x['codec_type']=='video')
  assert (v['width'],v['height'],v['r_frame_rate'])==(1920,1080,'30/1')
- meta.update({'file':out.name,'sha256':sha(out),'frames_dir':fd.name,'frame_files':rows,'resolution':'1920x1080','fps':30,'duration_seconds':float(pr['format']['duration']),'state_frames':len(rows),'render_status':'PASS','source_verified':True,'manual_review_required':True,'auto_approved':False})
+ meta.update({'file':out.name,'sha256':sha(out),'frames_dir':fd.name,'frame_files':rows,'resolution':'1920x1080','fps':30,'duration_seconds':float(pr['format']['duration']),'state_frames':len(rows),'render_status':'PASS','source_verified':True,'manual_review_required':True,'auto_approved':False,'font_file':FONT,'bold_font_file':BOLD})
  out.with_suffix('.json').write_text(json.dumps(meta,ensure_ascii=False,indent=2),encoding='utf-8');return meta
 def relatives(out,source):
  p=list(range(1,7));events=[('初始化：六个人各自独立',p.copy(),[],[],'六个独立集合')]

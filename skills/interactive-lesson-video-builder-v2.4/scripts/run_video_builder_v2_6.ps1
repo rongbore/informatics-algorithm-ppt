@@ -2,6 +2,7 @@ param(
  [Parameter(Mandatory=$true)][ValidateSet("Prepare","Render")][string]$Phase,
  [Parameter(Mandatory=$true)][string]$Pptx,
  [string]$OutputDir=".\lesson_video_output",
+ [string]$PythonExe="",
  [string]$NarrationJson,
  [string]$AlignmentDecisions,
  [string]$StoryboardJson,
@@ -47,20 +48,86 @@ function Run($exe,[string[]]$Arguments,$label){
  if($LASTEXITCODE -ne 0){throw "$label failed with exit code $LASTEXITCODE"}
 }
 foreach($p in @($Slides,$Build,$Audio,$Timings,$Subtitles,$Videos,$Qa)){Mkdir $p}
-$python=(Get-Command python -ErrorAction Stop).Source
-foreach($tool in @("ffmpeg","ffprobe","powershell")){if(-not(Get-Command $tool -ErrorAction SilentlyContinue)){throw "Install $tool and add it to PATH."}}
-if($TtsProvider -eq "azure"){
- & $python -c "import sys,pptx,PIL; assert sys.version_info >= (3,10)"
- if(-not $env:AZURE_SPEECH_KEY -or -not $env:AZURE_SPEECH_REGION){throw "Azure TTS selected but AZURE_SPEECH_KEY or AZURE_SPEECH_REGION is missing."}
-}elseif($TtsProvider -eq "edge"){
- & $python -c "import sys,pptx,edge_tts; assert sys.version_info >= (3,10)"
-}elseif($TtsProvider -eq "tencent"){
- & $python -c "import sys,pptx,sherpa_onnx,soundfile; assert sys.version_info >= (3,10)"
-}elseif($TtsProvider -eq "local"){
- & $python -c "import sys,pptx,sherpa_onnx,soundfile; assert sys.version_info >= (3,10)"
+# Resolve an explicit interpreter first; otherwise prefer this Skill's venv.
+if ([string]::IsNullOrWhiteSpace($PythonExe) -and $env:VIDEO_BUILDER_PYTHON) {
+ $PythonExe = $env:VIDEO_BUILDER_PYTHON
 }
-if($LASTEXITCODE -ne 0){throw ("Install dependencies: python -m pip install -r "+(Join-Path $Engine "requirements-v2.4.txt"))}
+if ([string]::IsNullOrWhiteSpace($PythonExe)) {
+ $engineVenv = Join-Path $Engine ".venv\Scripts\python.exe"
+ if (Test-Path -LiteralPath $engineVenv -PathType Leaf) {
+  $PythonExe = $engineVenv
+ } else {
+  $pythonCommand = Get-Command python -ErrorAction Stop
+  $PythonExe = $pythonCommand.Source
+  if ([string]::IsNullOrWhiteSpace($PythonExe)) { $PythonExe = $pythonCommand.Path }
+ }
+}
+if (-not (Test-Path -LiteralPath $PythonExe -PathType Leaf)) {
+ throw "Python executable not found: $PythonExe. Pass -PythonExe with a full path."
+}
+$python = (Resolve-Path -LiteralPath $PythonExe).Path
+foreach($tool in @("ffmpeg","ffprobe","powershell")){if(-not(Get-Command $tool -ErrorAction SilentlyContinue)){throw "Install $tool and add it to PATH."}}
+
+# Fail early with a complete missing-file list instead of failing halfway through a render.
+$RequiredScripts = @(
+ "render_slides_v2_4.ps1",
+ "extract_slide_regions_v2_4.py",
+ "detect_dsu_deck_v30.py",
+ "build_dsu_v30_animations.py",
+ "prepare_alignment_inputs_v2_4.py",
+ "finalize_alignment_plan_v2_4.py",
+ "compile_alignment_v2_4.py",
+ "render_lesson_v2_4.py",
+ "validate_full_video_v2_4.py"
+)
+$MissingScripts = @($RequiredScripts | ForEach-Object { Join-Path $Scripts $_ } | Where-Object { -not (Test-Path -LiteralPath $_ -PathType Leaf) })
+if ($MissingScripts.Count -gt 0) {
+ Write-Host "This local Skill folder is incomplete. Missing V2.4/V2.6 engine files:" -ForegroundColor Red
+ $MissingScripts | ForEach-Object { Write-Host "  $_" -ForegroundColor Red }
+ throw "Sync the complete skills/interactive-lesson-video-builder-v2.4 folder from the repository main branch before running."
+}
 NeedFile $Config "Video configuration"
+NeedFile (Join-Path $Engine "requirements-v2.4.txt") "V2.4 engine requirements"
+if ($TtsProvider -in @("tencent","local")) {
+ NeedFile (Join-Path $Engine "config\tts_v31.json") "V3.1 TTS configuration"
+ NeedFile (Join-Path $Engine "requirements-v3.1-tts.txt") "V3.1 TTS requirements"
+}
+
+# Check base renderer dependencies with the selected Python interpreter.
+& $python -c "import sys,pptx,PIL; assert sys.version_info >= (3,10)"
+if ($LASTEXITCODE -ne 0) {
+ throw "Base Python dependencies missing. Install requirements-v2.4.txt into the selected Python environment."
+}
+
+if ($TtsProvider -eq "azure") {
+ if (-not $env:AZURE_SPEECH_KEY -or -not $env:AZURE_SPEECH_REGION) { throw "Azure TTS selected but AZURE_SPEECH_KEY or AZURE_SPEECH_REGION is missing." }
+} elseif ($TtsProvider -eq "edge") {
+ & $python -c "import edge_tts"
+ if ($LASTEXITCODE -ne 0) { throw "Edge TTS package missing. Install edge-tts into the selected Python environment." }
+} elseif ($TtsProvider -in @("tencent","local")) {
+ & $python -c "import sherpa_onnx,soundfile"
+ if ($LASTEXITCODE -ne 0) {
+  throw "V3.1 TTS dependencies missing. Install requirements-v3.1-tts.txt into the selected Python environment."
+ }
+ foreach ($modelVar in @("SHERPA_TTS_MODEL","SHERPA_TTS_TOKENS")) {
+  $modelPath = [Environment]::GetEnvironmentVariable($modelVar)
+  if ([string]::IsNullOrWhiteSpace($modelPath) -or -not (Test-Path -LiteralPath $modelPath -PathType Leaf)) {
+   throw "Local fallback is not configured. Set $modelVar to the actual model file path printed by setup_local_tts_v31.ps1."
+  }
+ }
+ if ($TtsProvider -eq "tencent") {
+  $budgetChars = 0
+  $hasPositiveBudget = [int]::TryParse([string]$env:TENCENT_TTS_FREE_BUDGET_CHARS, [ref]$budgetChars)
+  if ($env:TENCENT_TTS_ALLOW_FREE_TIER -eq "true" -and
+      $env:TENCENT_TTS_POSTPAID_DISABLED -eq "true" -and
+      $env:TENCENTCLOUD_SECRET_ID -and $env:TENCENTCLOUD_SECRET_KEY -and
+      $hasPositiveBudget -and $budgetChars -gt 0) {
+   & $python -c "import tencentcloud.tts.v20190823"
+   if ($LASTEXITCODE -ne 0) { throw "Tencent SDK missing. Install requirements-v3.1-tts.txt into the selected Python environment." }
+  }
+ }
+}
+Write-Host "Python: $python" -ForegroundColor Green
 
 if($Phase -eq "Prepare"){
  if(-not $NarrationJson){throw "Skill agent must internally author narration JSON and pass -NarrationJson; user input remains one PPTX."}
@@ -75,10 +142,10 @@ if($Phase -eq "Prepare"){
  if($detected.family -eq "dsu"){
   $Animations=Join-Path $Root "animations"
   Run $python @((Join-Path $Scripts "build_dsu_v30_animations.py"),"--pptx",$PptxPath,"--out",$Animations) "Build four source-grounded DSU animation chapters"
-  Copy-Item (Join-Path $Engine "prompts\\dsu_animation_narration_v30.json") (Join-Path $Build "dsu_animation_narration_v30.json") -Force
+  Copy-Item (Join-Path $Engine "prompts\dsu_animation_narration_v30.json") (Join-Path $Build "dsu_animation_narration_v30.json") -Force
  }
  if($TtsProvider -in @("tencent","local")){
-  $ttsArgs=@((Join-Path $Scripts "generate_audio_v31.py"),"--input",$Narration,"--output",$Audio,"--timings-output",$Timings,"--config",(Join-Path $Engine "config\\tts_v31.json"),"--all-slides","--provider",$TtsProvider)
+  $ttsArgs=@((Join-Path $Scripts "generate_audio_v31.py"),"--input",$Narration,"--output",$Audio,"--timings-output",$Timings,"--config",(Join-Path $Engine "config\tts_v31.json"),"--all-slides","--provider",$TtsProvider)
  }elseif($TtsProvider -eq "azure"){
   $ttsArgs=@((Join-Path $Scripts "generate_audio_azure_v30.py"),"--input",$Narration,"--output",$Audio,"--timings-output",$Timings,"--config",$Config,"--all-slides","--profile",$AzureVoiceProfile)
  }else{
@@ -148,7 +215,7 @@ Run $python @($validate,"--video",$fullVideo,"--qa-report",(Join-Path $fullQa "q
 
 $FinalVideo=$fullVideo
 $FinalSrt=Join-Path $Root "lesson_full.srt"
-if(Test-Path (Join-Path $Root "animations\\animation_manifest.json")){
+if(Test-Path (Join-Path $Root "animations\animation_manifest.json")){
  $AnimationNarration=Join-Path $Build "dsu_animation_narration_v30.json"
  $AnimationAudio=Join-Path $Audio "animation";$AnimationTimings=Join-Path $AnimationAudio "timings";$AnimationChapters=Join-Path $Videos "algorithm_chapters"
  Mkdir $AnimationAudio;Mkdir $AnimationTimings;Mkdir $AnimationChapters
@@ -210,7 +277,7 @@ if($TtsProvider -in @("tencent","local")){
  if($ttsReport.status -ne "COMPLETE"){throw "V3.1 TTS report is incomplete; refusing COMPLETE delivery manifest."}
  $ttsActualProviders=@($ttsReport.actual_providers)
 }
-$animationTtsReport=Join-Path $Audio "animation\\tts_v31_report.json"
+$animationTtsReport=Join-Path $Audio "animation\tts_v31_report.json"
 $animationTtsProviders=@()
 if(Test-Path $animationTtsReport){$animationTtsData=Get-Content $animationTtsReport -Raw -Encoding UTF8|ConvertFrom-Json;$animationTtsProviders=@($animationTtsData.actual_providers)}
 $manifest=@{version="3.1.0";status="COMPLETE";tts_provider_requested=$TtsProvider;tts_actual_providers=$ttsActualProviders;animation_tts_actual_providers=$animationTtsProviders;tts_report=if($TtsProvider -in @("tencent","local")){"audio/tts_v31_report.json"}else{$null};azure_voice_profile=if($TtsProvider -eq "azure"){$AzureVoiceProfile}else{$null};video=(Resolve-Path $FinalVideo).Path;subtitles=(Resolve-Path $FinalSrt).Path;storyboard="build/v2_6/storyboard.json";narration="narration_script.txt";timeline="measured_timeline.csv";narration_events="build/v2_6/narration_events.json";regions="build/v2_6/regions.json";qa=if($FinalVideo -ne $fullVideo){($FinalVideo+".qa.json")}else{"qa/full/validation.json"};algorithm_animation=(Test-Path (Join-Path $Root "animations/animation_manifest.json"));manual_review_required=$true;auto_approved=$false}
