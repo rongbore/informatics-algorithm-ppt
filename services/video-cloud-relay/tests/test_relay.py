@@ -73,5 +73,26 @@ class RelayTests(unittest.TestCase):
             with self.assertRaises(HTTPException):
                 relay.worker_job(conn, "00000000-0000-0000-0000-000000000002", "wrong-lease", "worker-a")
 
+
+    def test_expired_running_job_becomes_interrupted_not_requeued(self):
+        now = relay.time.time()
+        job_id = "00000000-0000-0000-0000-000000000003"
+        with relay.connect() as conn:
+            conn.execute("""INSERT INTO jobs(id,owner,filename,size_bytes,sha256,status,payload,
+                worker_id,lease_id,lease_until,created,updated,idempotency_key)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (job_id,"owner","x.pptx",1,"0"*64,"RUNNING","{}",
+                 "worker-a","lease-a",now-20,now,now,"expired-running-test"))
+        result = relay.claim_job("worker-b", "Bearer " + "w"*48)
+        self.assertIsNone(result["job"])
+        with relay.connect() as conn:
+            row = conn.execute("SELECT status FROM jobs WHERE id=?", (job_id,)).fetchone()
+        self.assertEqual(row["status"], "INTERRUPTED")
+
+    def test_failed_worker_job_endpoint_is_registered(self):
+        paths = {route.path for route in relay.app.routes}
+        self.assertIn("/v1/worker/jobs/{job_id}/fail", paths)
+
+
 if __name__ == "__main__":
     unittest.main()
