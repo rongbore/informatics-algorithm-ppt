@@ -113,6 +113,24 @@ class RelayTests(unittest.TestCase):
         store.client = FakeClient()
         with self.assertRaises(PermissionError):
             store.check_ready()
+    def test_late_heartbeat_preserves_deliverable(self):
+        jid = "00000000-0000-0000-0000-000000000099"
+        now = relay.time.time()
+        with relay.connect() as c:
+            c.execute("""INSERT INTO jobs(id,owner,filename,size_bytes,sha256,status,payload,
+                worker_id,lease_id,lease_until,progress,created,updated,idempotency_key,artifact_name)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (jid,"owner","lesson.pptx",1,"0"*64,"DELIVERABLE_READY","{}",
+                 "worker-a","lease-a",now+60,100,now,now,"terminal-heartbeat-test","delivery.zip"))
+        try:
+            relay.heartbeat(jid,"lease-a","worker-a",99,"late", "Bearer "+"w"*48)
+            with relay.connect() as c:
+                row = c.execute("SELECT status,progress FROM jobs WHERE id=?", (jid,)).fetchone()
+                self.assertEqual((row["status"],row["progress"]),("DELIVERABLE_READY",100))
+        finally:
+            with relay.connect() as c:
+                c.execute("DELETE FROM jobs WHERE id=?", (jid,))
+
     def test_database_initializes(self):
         with relay.connect() as conn:
             row = conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='jobs'").fetchone()
