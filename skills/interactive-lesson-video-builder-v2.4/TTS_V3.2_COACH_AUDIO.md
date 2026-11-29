@@ -28,3 +28,9 @@ Create two short samples from the same narration:
 Compare at matched playback loudness. Evaluate consonant clarity, sibilance/harshness, clipping, fatigue, natural pauses and perceived emphasis. Louder is not automatically clearer; reject any version with sharp, piercing high frequencies or audible pumping.
 
 Human listening review remains required. Machine checks do not certify voice naturalness or emotional expressiveness.
+
+
+## Finding from the first real Windows sample
+The supplied `local_tts_v31_smoke.wav` sample is mono PCM at **8,000 Hz**. Its measured peak is approximately **-10.8 dBFS**, integrated RMS is approximately **-28.3 dBFS**, and it has no clipped samples. This is consistent with the user's perception of a quiet, bandwidth-limited voice. The 8 kHz sample rate has a 4 kHz Nyquist limit; therefore an EQ band above 4 kHz cannot improve this source. V3.2 was adjusted to keep its presence EQ below that limit and to preserve the source sample rate instead of upsampling it and implying that extra detail had been restored.
+
+Important: upsampling an 8 kHz recording to 24 kHz does not recreate missing high-frequency speech detail. To materially improve clarity, compare a higher-bandwidth Mandarin TTS model and inspect its native output sample rate before selecting it. Loudness normalization may improve playback level, but it cannot restore lost bandwidth or create natural pitch/emotion variation.
