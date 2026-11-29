@@ -154,6 +154,44 @@ def probe_video(path):
             "audio_tracks": len(audio)}
 
 
+def analyze_video_quality(path):
+    """Decode the primary video/audio streams and flag black/silent intervals."""
+    import re
+    executable = os.environ.get("VIDEO_FFMPEG_PATH") or shutil.which("ffmpeg")
+    if not executable:
+        raise RuntimeError("FFmpeg is required for video quality checks")
+    try:
+        result = subprocess.run(
+            [executable, "-nostdin", "-hide_banner", "-nostats", "-loglevel", "info",
+             "-xerror", "-i", str(path), "-map", "0:V:0", "-map", "0:a:0",
+             "-vf", "blackdetect=d=2:pix_th=0.10",
+             "-af", "silencedetect=n=-45dB:d=5", "-f", "null", "-"],
+            capture_output=True, text=True, errors="replace", timeout=7200, check=True)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RuntimeError("FFmpeg full decode failed or timed out") from exc
+    black = []
+    silence = []
+    silence_start = None
+    number = r"(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)"
+    for line in result.stderr.splitlines():
+        match = re.search(r"black_start:" + number + r"\s+black_end:" + number + r"\s+black_duration:" + number, line)
+        if match:
+            black.append(dict(start=float(match[1]), end=float(match[2]), duration=float(match[3])))
+        match = re.search(r"silence_start:\s*" + number, line)
+        if match:
+            silence_start = float(match[1])
+        match = re.search(r"silence_end:\s*" + number + r"\s*\|\s*silence_duration:\s*" + number, line)
+        if match:
+            end, duration = float(match[1]), float(match[2])
+            silence.append(dict(start=silence_start if silence_start is not None else end-duration,
+                                end=end, duration=duration))
+            silence_start = None
+    return {"decode_passed": True, "black_intervals": black, "silent_intervals": silence,
+            "unclosed_silence_start": silence_start,
+            "review_required": bool(black or silence or silence_start is not None),
+            "thresholds": {"black_min_seconds": 2, "silence_min_seconds": 5, "silence_db": -45}}
+
+
 def validate_delivery_manifest(rows):
     """Require an MP4 entry and unique artifact names before packaging."""
     if not isinstance(rows, list) or not rows:
@@ -340,7 +378,10 @@ def process(job):
             rows = json_request(
                 LOCAL + "/v1/jobs/" + rendered["job_id"] + "/artifacts", LOCAL_TOKEN
             )["artifacts"]
-            validate_delivery_manifest(rows)
+            names = validate_delivery_manifest(rows)
+            quality_reports = []
+            if "worker_video_qa.json" in names:
+                raise RuntimeError("Reserved delivery artifact name")
             bundle = work / (jid + ".zip")
             with zipfile.ZipFile(bundle, "w", zipfile.ZIP_DEFLATED) as archive:
                 for index, row in enumerate(rows):
@@ -351,9 +392,14 @@ def process(job):
                     if artifact_path.stat().st_size == 0:
                         raise RuntimeError("Empty delivery artifact")
                     if row["name"].lower().endswith(".mp4"):
-                        probe_video(artifact_path)
+                        quality_reports.append({"name": row["name"],
+                                                "metadata": probe_video(artifact_path),
+                                                "analysis": analyze_video_quality(artifact_path)})
                     archive.write(artifact_path, arcname=safe_archive_name(row["name"]))
                     artifact_path.unlink()
+                archive.writestr("worker_video_qa.json", json.dumps({
+                    "videos": quality_reports, "pedagogical_qa": "REVIEW_REQUIRED"
+                }, ensure_ascii=False, indent=2))
 
             update_progress(90, "Verifying and uploading video bundle")
             digest = sha256_file(bundle)
