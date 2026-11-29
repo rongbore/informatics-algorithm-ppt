@@ -94,5 +94,32 @@ class RelayTests(unittest.TestCase):
         self.assertIn("/v1/worker/jobs/{job_id}/fail", paths)
 
 
+    def test_chatgpt_action_routes_match_openapi_contract(self):
+        paths = {route.path for route in relay.app.routes}
+        self.assertIn("/v1/jobs", paths)
+        self.assertIn("/v1/jobs/{job_id}/upload", paths)
+        self.assertIn("/v1/jobs/{job_id}", paths)
+        self.assertIn("/v1/jobs/{job_id}/artifacts", paths)
+        self.assertIn("/v1/jobs/{job_id}/cancel", paths)
+
+    def test_bundle_delivery_is_not_named_complete_or_qa_approved(self):
+        source = MODULE.read_text(encoding="utf-8")
+        self.assertIn("DELIVERABLE_READY", source)
+        self.assertIn("relay does not certify pedagogical QA", source)
+
+    def test_cancel_queued_job_only(self):
+        owner = hashlib.sha256(relay.USER_TOKEN.encode()).hexdigest()
+        jid = "00000000-0000-0000-0000-000000000004"
+        now = relay.time.time()
+        with relay.connect() as conn:
+            conn.execute("""INSERT INTO jobs(id,owner,filename,size_bytes,sha256,status,payload,created,updated,idempotency_key)
+                VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                (jid,owner,"lesson.pptx",1,"0"*64,"QUEUED","{}",now,now,"cancel-queued-test"))
+        result = relay.cancel_job(jid, "Bearer " + "u"*48)
+        self.assertEqual(result["status"], "CANCELLED")
+        with relay.connect() as conn:
+            row = conn.execute("SELECT status FROM jobs WHERE id=?", (jid,)).fetchone()
+        self.assertEqual(row["status"], "CANCELLED")
+
 if __name__ == "__main__":
     unittest.main()

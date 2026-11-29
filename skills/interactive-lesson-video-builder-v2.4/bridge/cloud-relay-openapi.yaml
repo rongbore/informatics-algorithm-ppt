@@ -1,55 +1,73 @@
 openapi: 3.1.0
 info:
   title: Interactive Lesson Video Cloud Relay
-  version: 0.1.0-design
-  description: Design-only contract. Replace the server URL with an operator-controlled HTTPS deployment before configuring a ChatGPT Action. This API is not implemented or deployed by this specification.
+  version: 0.2.0
+  description: >
+    API contract for the experimental relay MVP. Deploy behind HTTPS and replace
+    the placeholder server URL. A DELIVERABLE_READY state confirms bundle transfer,
+    not pedagogical or media QA approval.
 servers:
   - url: https://REPLACE-WITH-OPERATOR-HOST.example
 security:
   - userBearer: []
 paths:
+  /health:
+    get:
+      operationId: relayHealth
+      security: []
+      responses:
+        "200":
+          description: Relay health
   /v1/jobs:
     post:
       operationId: createVideoJob
-      summary: Create a video production job and receive a scoped upload URL
+      summary: Create a video production job
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required: [filename, size_bytes, sha256, consent_to_relay_storage]
+              required: [filename, size_bytes, sha256, consent_to_relay_storage, narration, alignment_decisions, storyboard, idempotency_key]
               properties:
-                filename: { type: string, pattern: "^[^/\\]+\.pptx$" }
+                filename: { type: string, pattern: "^[^/\\]+\.pptx$", maxLength: 180 }
                 size_bytes: { type: integer, minimum: 1, maximum: 524288000 }
                 sha256: { type: string, pattern: "^[a-f0-9]{64}$" }
                 consent_to_relay_storage: { type: boolean, const: true }
                 tts_provider: { type: string, enum: [local, tencent], default: local }
+                narration: { type: object, description: "Slide narration payload consumed by the local bridge" }
+                alignment_decisions: { oneOf: [{type: object}, {type: array}] }
+                storyboard: { oneOf: [{type: object}, {type: array}] }
                 idempotency_key: { type: string, minLength: 16, maxLength: 128 }
       responses:
         "201":
-          description: Job created; upload grant is short-lived and scoped to this job
+          description: Job created
           content:
             application/json:
               schema:
                 type: object
-                required: [job_id, upload_url, upload_expires_at, status]
                 properties:
                   job_id: { type: string, format: uuid }
-                  upload_url: { type: string, format: uri }
-                  upload_expires_at: { type: string, format: date-time }
                   status: { type: string, const: AWAITING_UPLOAD }
-  /v1/jobs/{job_id}/upload-complete:
-    post:
-      operationId: confirmVideoJobUpload
-      summary: Confirm object upload and enqueue job
+                  upload_path: { type: string }
+  /v1/jobs/{job_id}/upload:
+    put:
+      operationId: uploadSourcePptx
+      summary: Upload PPTX bytes directly to the relay
       parameters:
         - in: path
           name: job_id
           required: true
           schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/vnd.openxmlformats-officedocument.presentationml.presentation:
+            schema: { type: string, format: binary }
       responses:
-        "202": { description: Job queued for enrolled Windows worker }
+        "200": { description: Upload verified and job queued }
+        "400": { description: Invalid PPTX or integrity mismatch }
+        "409": { description: Upload is not expected for this job }
   /v1/jobs/{job_id}:
     get:
       operationId: getVideoJob
@@ -61,38 +79,36 @@ paths:
           schema: { type: string, format: uuid }
       responses:
         "200":
-          description: Job status
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  job_id: { type: string, format: uuid }
-                  status: { type: string }
-                  progress_percent: { type: integer, minimum: 0, maximum: 100 }
-                  message: { type: string }
+          description: Job status; includes status, progress_percent and message
+        "404": { description: Job not found }
   /v1/jobs/{job_id}/artifacts:
     get:
-      operationId: listVideoArtifacts
-      summary: List authorized generated artifacts
+      operationId: downloadVideoArtifacts
+      summary: Download the generated artifact ZIP after transfer is complete
       parameters:
         - in: path
           name: job_id
           required: true
           schema: { type: string, format: uuid }
       responses:
-        "200": { description: Private artifact metadata and short-lived download links }
+        "200":
+          description: Artifact ZIP; delivery-ready does not mean QA-approved
+          content:
+            application/zip:
+              schema: { type: string, format: binary }
+        "409": { description: Artifacts are not ready }
   /v1/jobs/{job_id}/cancel:
     post:
-      operationId: cancelVideoJob
-      summary: Request cancellation of an authorized job
+      operationId: cancelQueuedVideoJob
+      summary: Cancel a job only while awaiting upload or queued
       parameters:
         - in: path
           name: job_id
           required: true
           schema: { type: string, format: uuid }
       responses:
-        "202": { description: Cancellation requested }
+        "200": { description: Job cancelled }
+        "409": { description: Job already claimed or terminal; active cancellation is not supported }
 components:
   securitySchemes:
     userBearer:

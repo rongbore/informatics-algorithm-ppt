@@ -200,7 +200,7 @@ async def upload_artifact(job_id: str, lease_id: str, worker_id: str, request: R
         folder = DATA / "objects" / job_id
         folder.mkdir(parents=True, exist_ok=True)
         (folder / "delivery.zip").write_bytes(raw)
-        c.execute("UPDATE jobs SET status='QA_PENDING_REVIEW',progress=99,artifact_name='delivery.zip',artifact_sha256=?,updated=? WHERE id=?",
+        c.execute("UPDATE jobs SET status='DELIVERABLE_READY',progress=100,message='Artifact uploaded; QA requires review',artifact_name='delivery.zip',artifact_sha256=?,updated=? WHERE id=?",
                   (sha256, time.time(), job_id))
     return {"job_id": job_id, "status": "QA_PENDING_REVIEW", "sha256": sha256}
 
@@ -223,10 +223,23 @@ def complete_job(job_id: str, lease_id: str, worker_id: str, authorization: str 
         row = c.execute("SELECT artifact_name FROM jobs WHERE id=?", (job_id,)).fetchone()
         if not row["artifact_name"]:
             raise HTTPException(409, "artifact_required")
-        c.execute("UPDATE jobs SET status='COMPLETE',progress=100,message='Artifacts ready',updated=? WHERE id=?",
+        c.execute("UPDATE jobs SET status='DELIVERABLE_READY',progress=100,message='Artifact uploaded; relay does not certify pedagogical QA',updated=? WHERE id=?",
                   (time.time(), job_id))
     return {"job_id": job_id, "status": "COMPLETE"}
 
+@app.post("/v1/jobs/{job_id}/cancel")
+def cancel_job(job_id: str, authorization: str | None = Header(default=None)):
+    user_auth(authorization)
+    owner = hashlib.sha256(USER_TOKEN.encode()).hexdigest()
+    with connect() as c:
+        c.execute("BEGIN IMMEDIATE")
+        row = c.execute("SELECT status FROM jobs WHERE id=? AND owner=?", (job_id, owner)).fetchone()
+        if not row:
+            raise HTTPException(404, "job_not_found")
+        if row["status"] not in ("AWAITING_UPLOAD", "QUEUED"):
+            raise HTTPException(409, "job_already_claimed_or_terminal; active worker cancellation is not supported")
+        c.execute("UPDATE jobs SET status='CANCELLED',message='Cancelled by user',updated=? WHERE id=?", (time.time(), job_id))
+    return {"job_id": job_id, "status": "CANCELLED"}
 @app.get("/v1/jobs/{job_id}")
 def get_job(job_id: str, authorization: str | None = Header(default=None)):
     user_auth(authorization)
@@ -245,7 +258,7 @@ def get_artifact(job_id: str, authorization: str | None = Header(default=None)):
                         (job_id, hashlib.sha256(USER_TOKEN.encode()).hexdigest())).fetchone()
     if not row:
         raise HTTPException(404, "job_not_found")
-    if row["status"] != "COMPLETE" or not row["artifact_name"]:
+    if row["status"] != "DELIVERABLE_READY" or not row["artifact_name"]:
         raise HTTPException(409, "artifacts_not_ready")
     path = DATA / "objects" / job_id / row["artifact_name"]
     return FileResponse(path, media_type="application/zip", filename=f"video-job-{job_id}.zip")
