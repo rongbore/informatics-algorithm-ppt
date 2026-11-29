@@ -78,5 +78,52 @@ class BridgeSafetyTests(unittest.TestCase):
         self.assertIn("RUNNER_TIMEOUT_SECONDS", source)
         self.assertIn("subprocess.TimeoutExpired", source)
 
+
+    def test_phase_job_registration_is_idempotent_and_persisted(self):
+        import tempfile
+        from pathlib import Path
+        old_db = bridge.DB_PATH
+        old_jobs = dict(bridge.JOBS)
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                bridge.DB_PATH = Path(tmp) / "jobs.sqlite3"
+                bridge.JOBS.clear()
+                first = {
+                    "job_id": "phase-job-1", "phase": "Prepare", "status": "QUEUED",
+                    "idempotency_key": "relay-job-123:prepare"
+                }
+                saved, created = bridge.register_idempotent_job(first)
+                self.assertTrue(created)
+                self.assertEqual(saved["job_id"], "phase-job-1")
+                duplicate = {
+                    "job_id": "phase-job-2", "phase": "Prepare", "status": "QUEUED",
+                    "idempotency_key": "relay-job-123:prepare"
+                }
+                existing, created_again = bridge.register_idempotent_job(duplicate)
+                self.assertFalse(created_again)
+                self.assertEqual(existing["job_id"], "phase-job-1")
+                self.assertEqual(len(bridge.JOBS), 1)
+                restored = bridge.load_jobs()
+                self.assertEqual(restored["phase-job-1"]["idempotency_key"], "relay-job-123:prepare")
+        finally:
+            bridge.DB_PATH = old_db
+            bridge.JOBS.clear()
+            bridge.JOBS.update(old_jobs)
+
+    def test_phase_idempotency_key_rejects_invalid_values(self):
+        with self.assertRaises(ValueError):
+            bridge.register_idempotent_job({
+                "job_id": "invalid-key-job", "idempotency_key": "../unsafe"
+            })
+
+    def test_public_job_does_not_expose_idempotency_key(self):
+        source = MODULE.read_text(encoding="utf-8")
+        self.assertIn('"source_pptx", "job_root", "idempotency_key"', source)
+
+    def test_prepare_and_render_routes_check_idempotency_before_starting_runner(self):
+        source = MODULE.read_text(encoding="utf-8")
+        self.assertGreaterEqual(source.count("find_job_by_idempotency_key(idempotency_key)"), 2)
+        self.assertGreaterEqual(source.count("register_idempotent_job(job)"), 2)
+
 if __name__ == "__main__":
     unittest.main()
