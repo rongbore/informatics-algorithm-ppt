@@ -1,0 +1,101 @@
+openapi: 3.1.0
+info:
+  title: Interactive Lesson Video Cloud Relay
+  version: 0.1.0-design
+  description: Design-only contract. Replace the server URL with an operator-controlled HTTPS deployment before configuring a ChatGPT Action. This API is not implemented or deployed by this specification.
+servers:
+  - url: https://REPLACE-WITH-OPERATOR-HOST.example
+security:
+  - userBearer: []
+paths:
+  /v1/jobs:
+    post:
+      operationId: createVideoJob
+      summary: Create a video production job and receive a scoped upload URL
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [filename, size_bytes, sha256, consent_to_relay_storage]
+              properties:
+                filename: { type: string, pattern: "^[^/\\]+\.pptx$" }
+                size_bytes: { type: integer, minimum: 1, maximum: 524288000 }
+                sha256: { type: string, pattern: "^[a-f0-9]{64}$" }
+                consent_to_relay_storage: { type: boolean, const: true }
+                tts_provider: { type: string, enum: [local, tencent], default: local }
+                idempotency_key: { type: string, minLength: 16, maxLength: 128 }
+      responses:
+        "201":
+          description: Job created; upload grant is short-lived and scoped to this job
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [job_id, upload_url, upload_expires_at, status]
+                properties:
+                  job_id: { type: string, format: uuid }
+                  upload_url: { type: string, format: uri }
+                  upload_expires_at: { type: string, format: date-time }
+                  status: { type: string, const: AWAITING_UPLOAD }
+  /v1/jobs/{job_id}/upload-complete:
+    post:
+      operationId: confirmVideoJobUpload
+      summary: Confirm object upload and enqueue job
+      parameters:
+        - in: path
+          name: job_id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "202": { description: Job queued for enrolled Windows worker }
+  /v1/jobs/{job_id}:
+    get:
+      operationId: getVideoJob
+      summary: Get authorized job status and progress
+      parameters:
+        - in: path
+          name: job_id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Job status
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  job_id: { type: string, format: uuid }
+                  status: { type: string }
+                  progress_percent: { type: integer, minimum: 0, maximum: 100 }
+                  message: { type: string }
+  /v1/jobs/{job_id}/artifacts:
+    get:
+      operationId: listVideoArtifacts
+      summary: List authorized generated artifacts
+      parameters:
+        - in: path
+          name: job_id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: Private artifact metadata and short-lived download links }
+  /v1/jobs/{job_id}/cancel:
+    post:
+      operationId: cancelVideoJob
+      summary: Request cancellation of an authorized job
+      parameters:
+        - in: path
+          name: job_id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "202": { description: Cancellation requested }
+components:
+  securitySchemes:
+    userBearer:
+      type: http
+      scheme: bearer
+      bearerFormat: opaque
