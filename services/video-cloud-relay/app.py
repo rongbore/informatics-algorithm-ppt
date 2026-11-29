@@ -386,7 +386,14 @@ def heartbeat(job_id: str, lease_id: str, worker_id: str, progress: int = 0, mes
     if not 0 <= progress <= 99:
         raise HTTPException(400, "invalid_progress")
     with connect() as c:
-        worker_job(c, job_id, lease_id, worker_id)
+        c.execute("BEGIN IMMEDIATE")
+        row = worker_job(c, job_id, lease_id, worker_id)
+        if row["status"] == "DELIVERABLE_READY":
+            return {"ok": True, "lease_seconds": LEASE_SECONDS, "status": "DELIVERABLE_READY"}
+        if row["status"] not in ("CLAIMED", "RUNNING"):
+            raise HTTPException(409, "job_not_active")
+        if progress < row["progress"]:
+            return {"ok": True, "lease_seconds": LEASE_SECONDS, "status": row["status"]}
         c.execute("UPDATE jobs SET status='RUNNING',progress=?,message=?,lease_until=?,updated=? WHERE id=?",
                   (progress, message[:240], time.time()+LEASE_SECONDS, time.time(), job_id))
     return {"ok": True, "lease_seconds": LEASE_SECONDS}
