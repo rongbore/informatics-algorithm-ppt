@@ -87,6 +87,11 @@ if ($MissingScripts.Count -gt 0) {
  throw "Sync the complete skills/interactive-lesson-video-builder-v2.4 folder from the repository main branch before running."
 }
 NeedFile $Config "Video configuration"
+if ($TtsProvider -in @("tencent","local")) {
+ NeedFile (Join-Path $Engine "config\\tts_v31.json") "V3.1 TTS configuration"
+ NeedFile (Join-Path $Engine "requirements-v3.1-tts.txt") "V3.1 TTS requirements"
+}
+NeedFile (Join-Path $Engine "requirements-v2.4.txt") "V2.4 engine requirements"
 
 # Check base renderer dependencies with the selected Python interpreter.
 & $python -c "import sys,pptx,PIL; assert sys.version_info >= (3,10)"
