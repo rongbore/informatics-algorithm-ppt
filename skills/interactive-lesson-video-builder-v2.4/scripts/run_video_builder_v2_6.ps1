@@ -115,11 +115,19 @@ if ($TtsProvider -eq "azure") {
    throw "Local fallback is not configured. Set $modelVar to the actual model file path printed by setup_local_tts_v31.ps1."
   }
  }
- if ($TtsProvider -eq "tencent" -and
-     $env:TENCENT_TTS_ALLOW_FREE_TIER -eq "true" -and
-     $env:TENCENT_TTS_POSTPAID_DISABLED -eq "true" -and
-     $env:TENCENTCLOUD_SECRET_ID -and $env:TENCENTCLOUD_SECRET_KEY -and
-     $env:TENCENT_TTS_FREE_BUDGET_CHARS -match '^\d+
+ if ($TtsProvider -eq "tencent") {
+  $budgetChars = 0
+  $hasPositiveBudget = [int]::TryParse([string]$env:TENCENT_TTS_FREE_BUDGET_CHARS, [ref]$budgetChars)
+  if ($env:TENCENT_TTS_ALLOW_FREE_TIER -eq "true" -and
+      $env:TENCENT_TTS_POSTPAID_DISABLED -eq "true" -and
+      $env:TENCENTCLOUD_SECRET_ID -and $env:TENCENTCLOUD_SECRET_KEY -and
+      $hasPositiveBudget -and $budgetChars -gt 0) {
+   & $python -c "import tencentcloud.tts.v20190823"
+   if ($LASTEXITCODE -ne 0) { throw "Tencent SDK missing. Install requirements-v3.1-tts.txt into the selected Python environment." }
+  }
+ }
+}
+Write-Host "Python: $python" -ForegroundColor Green
 
 if($Phase -eq "Prepare"){
  if(-not $NarrationJson){throw "Skill agent must internally author narration JSON and pass -NarrationJson; user input remains one PPTX."}
