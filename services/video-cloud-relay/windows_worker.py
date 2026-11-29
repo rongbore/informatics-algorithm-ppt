@@ -224,7 +224,10 @@ def process(job):
             download_to_file(source_url, WORKER_TOKEN, source_path, timeout=900)
 
             update_progress(12, "Uploading PowerPoint to local engine")
-            local_upload_url = LOCAL + "/v1/uploads?" + urllib.parse.urlencode({"filename": job["filename"]})
+            local_upload_url = LOCAL + "/v1/uploads?" + urllib.parse.urlencode({
+                "filename": job["filename"],
+                "idempotency_key": jid + ":source"
+            })
             upload_result, _ = upload_file(
                 local_upload_url, LOCAL_TOKEN, source_path,
                 "application/vnd.openxmlformats-officedocument.presentationml.presentation",
