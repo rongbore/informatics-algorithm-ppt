@@ -35,3 +35,8 @@ All endpoints require Authorization: Bearer <token>. Uploads are limited to 500 
 - The Prepare stage requires the Skill to supply narration JSON. The Render stage requires source-grounded, independently verified alignment decisions and storyboard JSON.
 - Do not put Tencent keys in the request. Keep them in the local environment and ensure the V3.1 free-quota guards and postpaid-disabled console setting are active.
 - Never report an MP4 as complete until the runner's manifest and media QA confirm it.
+
+## SQLite job recovery (experimental)
+Job metadata is now persisted in `bridge_jobs.sqlite3` under the bridge workspace by default. Override with `VIDEO_BRIDGE_DB`. On startup, jobs previously marked QUEUED or IN_PROGRESS are changed to INTERRUPTED; the bridge does not blindly resume PowerShell work. Inspect the job output before manually retrying. Source PPTX and output folders must remain in place for recovered jobs to be useful.
+
+SQLite stores local filesystem paths and job metadata. Protect the workspace with Windows account permissions and do not sync the database to a public/shared location. This does not yet provide distributed locking, multi-instance coordination, automatic cleanup, or guaranteed recovery of an interrupted render.
