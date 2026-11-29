@@ -5,6 +5,7 @@ import argparse, asyncio, hashlib, json, os, re, shutil, subprocess
 from pathlib import Path
 from tencent_tts_v31 import free_tier_ready, synthesize_wav as tencent_synthesize
 from local_sherpa_tts_v31 import LocalSherpaTTS
+from audio_mastering_v32 import master_wav
 
 def run(cmd):
     p=subprocess.run(cmd,capture_output=True,text=True,encoding="utf-8",errors="replace")
@@ -69,7 +70,7 @@ def main():
     p=argparse.ArgumentParser()
     p.add_argument("--input",required=True);p.add_argument("--output",required=True);p.add_argument("--timings-output")
     p.add_argument("--config",required=True);p.add_argument("--slides",nargs="*",type=int);p.add_argument("--all-slides",action="store_true")
-    p.add_argument("--provider",choices=["tencent","local"],default="tencent");p.add_argument("--profile",default="coach_excited")
+    p.add_argument("--provider",choices=["tencent","local"],default="tencent");p.add_argument("--profile",choices=["coach_clear","coach_warm","neutral"],default="coach_clear")
     a=p.parse_args()
     data=json.loads(Path(a.input).read_text(encoding="utf-8-sig"));cfg=json.loads(Path(a.config).read_text(encoding="utf-8-sig"))
     ffmpeg,ffprobe=shutil.which("ffmpeg"),shutil.which("ffprobe")
@@ -78,7 +79,7 @@ def main():
     out.mkdir(parents=True,exist_ok=True);timing_dir.mkdir(parents=True,exist_ok=True);cache.mkdir(exist_ok=True)
     if "animations" in data: data={"slides":[{"slide":101+i,"events":x["events"],"slide_end_pause_seconds":0} for i,x in enumerate(data["animations"])]}
     selected={int(s["slide"]) for s in data.get("slides",[])} if a.all_slides else set(a.slides or [])
-    report={"schema_version":"3.1","requested_provider":a.provider,"actual_providers":[],"provider_events":[],"completed":[],"failures":[],"manual_review_required":True,"auto_approved":False}
+    report={"schema_version":"3.2","requested_provider":a.provider,"audio_profile":a.profile,"actual_providers":[],"provider_events":[],"completed":[],"failures":[],"manual_review_required":True,"auto_approved":False}
     router=ProviderRouter(a.provider,cache,report)
     for slide in data.get("slides",[]):
         number=int(slide["slide"])
@@ -125,9 +126,12 @@ def main():
             if not pieces: raise RuntimeError("No audio segments")
             concat=cache/f"concat_{number:03d}.txt";concat.write_text("".join("file '"+str(x.resolve()).replace("'","'\\''")+"'\n" for x in pieces),encoding="utf-8")
             wavout=out/f"slide_{number:03d}.building.wav";run([ffmpeg,"-y","-f","concat","-safe","0","-i",str(concat),"-c:a","pcm_s16le",str(wavout)])
-            mp3=out/f"slide_{number:03d}.mp3";run([ffmpeg,"-y","-i",str(wavout),"-codec:a","libmp3lame","-q:a","3",str(mp3)]);wavout.unlink(missing_ok=True)
+            mastered=out/f"slide_{number:03d}.mastered.wav"
+            mastering_info=master_wav(ffmpeg,wavout,mastered,a.profile)
+            mp3=out/f"slide_{number:03d}.mp3";run([ffmpeg,"-y","-i",str(mastered),"-codec:a","libmp3lame","-q:a","3",str(mp3)])
+            wavout.unlink(missing_ok=True);mastered.unlink(missing_ok=True)
             actual=duration(mp3,ffprobe);providers=sorted({x.get("provider","unknown") for x in report["provider_events"] if x.get("event")=="cloud_phrase_synthesized"})
-            timing={"schema_version":"2.4.1","slide":number,"duration_seconds":round(actual,3),"alignment_mode":"measured_phrase_boundaries","speech_events":speech,"phrases":phrase_rows,"pauses":pauses,"tts_provider":a.provider,"tts_engine_version":"3.1","human_review_required":True}
+            timing={"schema_version":"2.4.1","slide":number,"duration_seconds":round(actual,3),"alignment_mode":"measured_phrase_boundaries","speech_events":speech,"phrases":phrase_rows,"pauses":pauses,"tts_provider":a.provider,"tts_engine_version":"3.1","audio_mastering":mastering_info,"human_review_required":True}
             (timing_dir/f"slide_{number:03d}.json").write_text(json.dumps(timing,ensure_ascii=False,indent=2),encoding="utf-8")
             report["completed"].append({"slide":number,"duration_seconds":actual,"phrases":len(phrase_rows)})
         except Exception as exc:
