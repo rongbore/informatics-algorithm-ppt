@@ -7,6 +7,7 @@ import re
 import secrets
 import sqlite3
 import time
+import tempfile
 import uuid
 import zipfile
 from pathlib import Path
@@ -78,13 +79,28 @@ def public(row):
             "progress_percent": row["progress"], "message": row["message"],
             "created_at": row["created"], "updated_at": row["updated"]}
 
-def valid_pptx(raw: bytes):
+def valid_pptx_file(path: Path):
     try:
-        with zipfile.ZipFile(io.BytesIO(raw)) as z:
+        with zipfile.ZipFile(path) as z:
             names = set(z.namelist())
             return "ppt/presentation.xml" in names and z.testzip() is None
     except (zipfile.BadZipFile, OSError):
         return False
+
+def stream_request_to_temp(request: Request, limit: int):
+    fd, name = tempfile.mkstemp(prefix="relay-stream-", dir=str(DATA))
+    digest = hashlib.sha256()
+    size = 0
+    try:
+        with os.fdopen(fd, "wb") as target:
+            # Async request streaming is consumed by the endpoint; this helper is used
+            # only by the async artifact endpoint below.
+            pass
+    except Exception:
+        if os.path.exists(name):
+            os.unlink(name)
+        raise
+    return Path(name), digest, size
 
 @app.get("/health")
 def health():
@@ -200,25 +216,40 @@ def complete_chunked_upload(job_id: str, authorization: str | None = Header(defa
         if len(chunks) != total or [x["chunk_index"] for x in chunks] != list(range(total)):
             raise HTTPException(409, "upload_chunks_incomplete")
         folder = STAGING / job_id
+        fd, temp_name = tempfile.mkstemp(prefix="assemble-", dir=str(DATA))
         digest = hashlib.sha256()
         size = 0
-        assembled = bytearray()
-        for index, chunk in enumerate(chunks):
-            part = folder / f"{index}.part"
-            if not part.is_file():
-                raise HTTPException(409, "upload_chunk_missing")
-            raw = part.read_bytes()
-            if len(raw) != chunk["size_bytes"] or not hmac.compare_digest(hashlib.sha256(raw).hexdigest(), chunk["sha256"]):
-                raise HTTPException(400, "stored_chunk_integrity_mismatch")
-            assembled.extend(raw)
-            digest.update(raw)
-            size += len(raw)
-        if size != row["size_bytes"] or not hmac.compare_digest(digest.hexdigest(), row["sha256"]):
-            raise HTTPException(400, "upload_integrity_mismatch")
-        raw_all = bytes(assembled)
-        if not valid_pptx(raw_all):
-            raise HTTPException(400, "invalid_pptx_package")
-        STORAGE.put_bytes(f"{job_id}/source.pptx", raw_all)
+        try:
+            with os.fdopen(fd, "wb") as assembled:
+                for index, chunk in enumerate(chunks):
+                    part = folder / f"{index}.part"
+                    if not part.is_file():
+                        raise HTTPException(409, "upload_chunk_missing")
+                    chunk_hash = hashlib.sha256()
+                    chunk_size = 0
+                    with part.open("rb") as source:
+                        while True:
+                            block = source.read(1024 * 1024)
+                            if not block:
+                                break
+                            assembled.write(block)
+                            digest.update(block)
+                            chunk_hash.update(block)
+                            chunk_size += len(block)
+                    if chunk_size != chunk["size_bytes"] or not hmac.compare_digest(chunk_hash.hexdigest(), chunk["sha256"]):
+                        raise HTTPException(400, "stored_chunk_integrity_mismatch")
+                    size += chunk_size
+                assembled.flush()
+                os.fsync(assembled.fileno())
+            temp_path = Path(temp_name)
+            if size != row["size_bytes"] or not hmac.compare_digest(digest.hexdigest(), row["sha256"]):
+                raise HTTPException(400, "upload_integrity_mismatch")
+            if not valid_pptx_file(temp_path):
+                raise HTTPException(400, "invalid_pptx_package")
+            STORAGE.put_file(f"{job_id}/source.pptx", temp_path)
+        finally:
+            if os.path.exists(temp_name):
+                os.unlink(temp_name)
         c.execute("UPDATE jobs SET status='QUEUED',updated=? WHERE id=?", (time.time(), job_id))
         c.execute("DELETE FROM upload_chunks WHERE job_id=?", (job_id,))
     for part in (STAGING / job_id).glob("*"):
