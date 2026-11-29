@@ -6,3 +6,10 @@ dist/
 __pycache__/
 *.pyc
 *.bak
+
+# Local video relay and Windows worker secrets/runtime data
+services/video-cloud-relay/worker.env
+services/video-cloud-relay/relay-data/
+services/video-cloud-relay/worker-data/
+services/video-cloud-relay/logs/
+services/video-cloud-relay/.venv-worker/
