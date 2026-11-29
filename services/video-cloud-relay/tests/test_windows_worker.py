@@ -70,6 +70,9 @@ class WorkerStreamingTests(unittest.TestCase):
             with zipfile.ZipFile(path) as archive:
                 self.assertEqual(archive.read("qa.json"), b"QA fixture")
                 self.assertEqual(archive.read("lesson.mp4"), b"QA fixture")
+                report = json.loads(archive.read("worker_video_qa.json"))
+                self.assertEqual(report["pedagogical_qa"], "REVIEW_REQUIRED")
+                self.assertTrue(report["videos"][0]["analysis"]["decode_passed"])
             delivered.append(True)
             return b'{}', {}
 
@@ -101,6 +104,7 @@ class WorkerStreamingTests(unittest.TestCase):
              patch.object(worker, "upload_file", side_effect=upload), \
              patch.object(worker, "json_request", side_effect=dispatch), \
              patch.object(worker, "probe_video", return_value={}), \
+             patch.object(worker, "analyze_video_quality", return_value={"decode_passed":True}), \
              patch.object(worker, "HEARTBEAT_SECONDS", 3600):
             worker.process(job)
             self.assertEqual(delivered, [True])
@@ -147,6 +151,26 @@ class WorkerStreamingTests(unittest.TestCase):
              patch.object(worker.shutil, "which", return_value=None):
             with self.assertRaisesRegex(RuntimeError, "FFprobe is required"):
                 worker.probe_video(Path("fixture.mp4"))
+
+    def test_ffmpeg_analysis_flags_black_and_silent_intervals(self):
+        from types import SimpleNamespace
+        log = ("black_start:1 black_end:4 black_duration:3\n"
+               "silence_start: 8\nsilence_end: 14 | silence_duration: 6\n")
+        with patch.dict(worker.os.environ, {"VIDEO_FFMPEG_PATH":""}), \
+             patch.object(worker.shutil, "which", return_value="ffmpeg"), \
+             patch.object(worker.subprocess, "run", return_value=SimpleNamespace(stderr=log)):
+            result = worker.analyze_video_quality(Path("fixture.mp4"))
+        self.assertTrue(result["decode_passed"])
+        self.assertTrue(result["review_required"])
+        self.assertEqual(result["black_intervals"][0]["duration"], 3)
+        self.assertEqual(result["silent_intervals"][0]["duration"], 6)
+
+    def test_ffmpeg_analysis_rejects_decode_failure(self):
+        with patch.dict(worker.os.environ, {"VIDEO_FFMPEG_PATH":""}), \
+             patch.object(worker.shutil, "which", return_value="ffmpeg"), \
+             patch.object(worker.subprocess, "run", side_effect=worker.subprocess.CalledProcessError(1, "ffmpeg")):
+            with self.assertRaisesRegex(RuntimeError, "full decode failed"):
+                worker.analyze_video_quality(Path("fixture.mp4"))
 
     def test_relay_url_requires_https(self):
         for url in ("http://relay.example.com", "relay.example.com", "ftp://relay.example.com"):
