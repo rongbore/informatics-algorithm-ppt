@@ -109,7 +109,7 @@ class API(BaseHTTPRequestHandler):
         if artifact_match:
             with LOCK:
                 job = JOBS.get(artifact_match.group(1))
-            if not job or job.get("phase") != "Render" or job.get("status") not in ("QA_PASSED_REVIEW_REQUIRED", "APPROVED", "RENDERED_UNVERIFIED"):
+            if not job or job.get("phase") != "Render" or job.get("status") not in ("COMPLETE", "QA_PASSED_REVIEW_REQUIRED", "APPROVED", "RENDERED_UNVERIFIED"):
                 return self.reply(409, {"error": "render_not_ready"})
             row = next((x for x in self.artifact_rows(job) if x["artifact_id"] == artifact_match.group(2)), None)
             if not row:
