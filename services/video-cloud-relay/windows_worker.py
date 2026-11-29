@@ -21,6 +21,7 @@ POLL_SECONDS = int(os.environ.get("VIDEO_WORKER_POLL_SECONDS", "8"))
 ROOT = Path(os.environ.get("VIDEO_WORKER_WORKDIR", "./worker-data")).resolve()
 ROOT.mkdir(parents=True, exist_ok=True)
 CHUNK_SIZE = 1024 * 1024
+HEARTBEAT_SECONDS = max(5, int(os.environ.get("VIDEO_WORKER_HEARTBEAT_SECONDS", "30")))
 
 
 def request(url, token, method="GET", data=None, content_type="application/json", timeout=120):
@@ -157,39 +158,72 @@ def wait_job(job_id, terminal, timeout=7200):
     raise TimeoutError("Local video engine job timed out")
 
 
+
+class ProgressReporter:
+    """Thread-safe, monotonic stage progress shared by the job and lease heartbeat."""
+    def __init__(self, progress=0, message="Waiting"):
+        self._lock = threading.Lock()
+        self._progress = max(0, min(99, int(progress)))
+        self._message = str(message)[:240]
+
+    def set(self, progress, message):
+        with self._lock:
+            value = max(self._progress, min(99, max(0, int(progress))))
+            self._progress = value
+            self._message = str(message)[:240]
+            return self._progress, self._message
+
+    def snapshot(self):
+        with self._lock:
+            return self._progress, self._message
+
+
 def process(job):
     jid, lease = job["job_id"], job["lease_id"]
     payload = job["payload"]
     lease_query = urllib.parse.urlencode({"lease_id": lease, "worker_id": WORKER_ID})
     stop_heartbeat = threading.Event()
     lease_lost = threading.Event()
+    progress = ProgressReporter(1, "Worker started")
+
+    def send_heartbeat():
+        value, message = progress.snapshot()
+        query = (RELAY + "/v1/worker/jobs/" + jid + "/heartbeat?" + lease_query +
+                 "&progress=" + str(value) + "&message=" + urllib.parse.quote(message))
+        json_request(query, WORKER_TOKEN, method="POST", data={})
+
+    def update_progress(value, message):
+        progress.set(value, message)
+        if lease_lost.is_set():
+            raise RuntimeError("Worker lease lost; refusing to continue")
+        try:
+            send_heartbeat()
+        except Exception as exc:
+            lease_lost.set()
+            raise RuntimeError("Worker lease heartbeat failed") from exc
 
     def heartbeat_loop():
-        while not stop_heartbeat.wait(45):
+        while not stop_heartbeat.wait(HEARTBEAT_SECONDS):
             try:
-                json_request(RELAY + "/v1/worker/jobs/" + jid + "/heartbeat?" + lease_query +
-                             "&progress=50&message=Rendering",
-                             WORKER_TOKEN, method="POST", data={})
+                send_heartbeat()
             except Exception as exc:
                 print("Lease heartbeat failed:", repr(exc), file=sys.stderr)
                 lease_lost.set()
                 return
 
+    # Keep the lease alive throughout long phases; initial renewal is inside the guarded block.
     heartbeat_thread = threading.Thread(target=heartbeat_loop, daemon=True)
     heartbeat_thread.start()
     try:
-        # Renew immediately so source transfer does not consume the initial lease window.
-        json_request(RELAY + "/v1/worker/jobs/" + jid + "/heartbeat?" + lease_query +
-                     "&progress=1&message=Worker%20started",
-                     WORKER_TOKEN, method="POST", data={})
-
-        # Keep source, intermediate artifacts and ZIP on disk; never read whole files into RAM.
+        send_heartbeat()
         with tempfile.TemporaryDirectory(prefix="video-job-", dir=str(ROOT)) as temp_dir:
             work = Path(temp_dir)
             source_path = work / "source.pptx"
+            update_progress(5, "Downloading PowerPoint")
             source_url = RELAY + job["download_path"] + "?" + lease_query
             download_to_file(source_url, WORKER_TOKEN, source_path, timeout=900)
 
+            update_progress(12, "Uploading PowerPoint to local engine")
             local_upload_url = LOCAL + "/v1/uploads?" + urllib.parse.urlencode({"filename": job["filename"]})
             upload_result, _ = upload_file(
                 local_upload_url, LOCAL_TOKEN, source_path,
@@ -198,6 +232,7 @@ def process(job):
             )
             upload_id = json.loads(upload_result.decode("utf-8"))["upload_id"]
 
+            update_progress(20, "Preparing narration and storyboard")
             prepared = json_request(LOCAL + "/v1/jobs/prepare", LOCAL_TOKEN, "POST", {
                 "upload_id": upload_id,
                 "narration": payload["narration"],
@@ -206,14 +241,15 @@ def process(job):
             prep_state = wait_job(prepared["job_id"], {"PREPARE_COMPLETE", "INCOMPLETE"})
             if prep_state["status"] != "PREPARE_COMPLETE":
                 raise RuntimeError("Local Prepare failed")
-            if lease_lost.is_set():
-                raise RuntimeError("Worker lease lost; refusing to continue")
+            update_progress(35, "Preparation complete")
 
+            update_progress(40, "Starting video rendering")
             rendered = json_request(LOCAL + "/v1/jobs/render", LOCAL_TOKEN, "POST", {
                 "prepare_job_id": prepared["job_id"],
                 "alignment_decisions": payload["alignment_decisions"],
                 "storyboard": payload["storyboard"]
             })
+            update_progress(45, "Rendering slides, narration and animations")
             render_state = wait_job(rendered["job_id"], {
                 "COMPLETE", "QA_PASSED_REVIEW_REQUIRED", "APPROVED",
                 "RENDERED_UNVERIFIED", "INCOMPLETE"
@@ -222,27 +258,29 @@ def process(job):
                 "COMPLETE", "QA_PASSED_REVIEW_REQUIRED", "APPROVED", "RENDERED_UNVERIFIED"
             ):
                 raise RuntimeError("Local Render failed")
-            if lease_lost.is_set():
-                raise RuntimeError("Worker lease lost; refusing artifact upload")
+            update_progress(75, "Video rendering complete")
 
+            update_progress(80, "Collecting video and QA artifacts")
             rows = json_request(
                 LOCAL + "/v1/jobs/" + rendered["job_id"] + "/artifacts", LOCAL_TOKEN
             )["artifacts"]
             bundle = work / (jid + ".zip")
             with zipfile.ZipFile(bundle, "w", zipfile.ZIP_DEFLATED) as archive:
                 for index, row in enumerate(rows):
+                    if lease_lost.is_set():
+                        raise RuntimeError("Worker lease lost; refusing artifact packaging")
                     artifact_path = work / ("artifact-" + str(index) + ".bin")
                     download_to_file(LOCAL + row["download"], LOCAL_TOKEN, artifact_path, timeout=900)
                     archive.write(artifact_path, arcname=safe_archive_name(row["name"]))
                     artifact_path.unlink()
 
-            if lease_lost.is_set():
-                raise RuntimeError("Worker lease lost; refusing artifact upload")
+            update_progress(90, "Verifying and uploading video bundle")
             digest = sha256_file(bundle)
             artifact_url = (
                 RELAY + "/v1/worker/jobs/" + jid + "/artifact?" + lease_query + "&sha256=" + digest
             )
             upload_file(artifact_url, WORKER_TOKEN, bundle, "application/zip", method="PUT", timeout=1800)
+            update_progress(99, "Video bundle uploaded; finalizing delivery")
             json_request(
                 RELAY + "/v1/worker/jobs/" + jid + "/complete?" + lease_query,
                 WORKER_TOKEN, "POST", {}
@@ -261,7 +299,6 @@ def process(job):
     finally:
         stop_heartbeat.set()
         heartbeat_thread.join(timeout=2)
-
 
 def main():
     validate_local_bridge_url()
