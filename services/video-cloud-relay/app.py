@@ -141,6 +141,7 @@ def claim_job(worker_id: str, authorization: str | None = Header(default=None)):
     now = time.time()
     with connect() as c:
         c.execute("BEGIN IMMEDIATE")
+        c.execute("UPDATE jobs SET status='INTERRUPTED',message='Worker lease expired during active execution; inspect local output before retry',updated=? WHERE status='RUNNING' AND lease_until<?", (now, now))
         row = c.execute("SELECT * FROM jobs WHERE status='QUEUED' OR (status='CLAIMED' AND lease_until<?) ORDER BY created LIMIT 1", (now,)).fetchone()
         if not row:
             return {"job": None}
@@ -202,6 +203,17 @@ async def upload_artifact(job_id: str, lease_id: str, worker_id: str, request: R
         c.execute("UPDATE jobs SET status='QA_PENDING_REVIEW',progress=99,artifact_name='delivery.zip',artifact_sha256=?,updated=? WHERE id=?",
                   (sha256, time.time(), job_id))
     return {"job_id": job_id, "status": "QA_PENDING_REVIEW", "sha256": sha256}
+
+
+@app.post("/v1/worker/jobs/{job_id}/fail")
+def fail_job(job_id: str, lease_id: str, worker_id: str, reason: str = "worker_failed",
+             authorization: str | None = Header(default=None)):
+    worker_auth(authorization)
+    with connect() as c:
+        worker_job(c, job_id, lease_id, worker_id)
+        c.execute("UPDATE jobs SET status='FAILED',message=?,updated=? WHERE id=?",
+                  (reason[:240], time.time(), job_id))
+    return {"job_id": job_id, "status": "FAILED"}
 
 @app.post("/v1/worker/jobs/{job_id}/complete")
 def complete_job(job_id: str, lease_id: str, worker_id: str, authorization: str | None = Header(default=None)):
