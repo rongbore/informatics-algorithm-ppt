@@ -83,3 +83,35 @@ components:
     bearerAuth:
       type: http
       scheme: bearer
+
+  /v1/jobs/{job_id}/artifacts:
+    get:
+      summary: List verified output artifacts after render
+      parameters:
+        - in: path
+          name: job_id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: Artifact metadata and download IDs }
+        "409": { description: Render is not ready }
+  /v1/jobs/{job_id}/artifacts/{artifact_id}:
+    get:
+      summary: Download one artifact by server-issued artifact ID
+      parameters:
+        - in: path
+          name: job_id
+          required: true
+          schema: { type: string, format: uuid }
+        - in: path
+          name: artifact_id
+          required: true
+          schema: { type: string, pattern: "^[a-f0-9]{24}$" }
+      responses:
+        "200":
+          description: Binary artifact
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        "404": { description: Artifact not found }
+        "409": { description: Render is not ready }
