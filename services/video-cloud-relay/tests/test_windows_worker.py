@@ -43,6 +43,29 @@ class WorkerStreamingTests(unittest.TestCase):
     def tearDownClass(cls):
         WORKDIR.cleanup()
 
+    def test_relay_url_requires_https(self):
+        for url in ("http://relay.example.com", "relay.example.com", "ftp://relay.example.com"):
+            with self.assertRaises(ValueError):
+                worker.validate_relay_url(url)
+
+    def test_relay_url_rejects_embedded_credentials_query_and_fragment(self):
+        for url in (
+            "https://user:pass@relay.example.com",
+            "https://relay.example.com?token=secret",
+            "https://relay.example.com/#fragment",
+        ):
+            with self.assertRaises(ValueError):
+                worker.validate_relay_url(url)
+
+    def test_relay_url_accepts_https_base_path(self):
+        self.assertEqual(worker.validate_relay_url("https://relay.example.com/api/"),
+                         "https://relay.example.com/api")
+
+    def test_wait_job_aborts_immediately_when_lease_is_lost(self):
+        event = threading.Event()
+        event.set()
+        with self.assertRaisesRegex(RuntimeError, "lease lost"):
+            worker.wait_job("local-job", {"COMPLETE"}, timeout=10, abort_event=event)
     def test_download_to_file_reads_in_bounded_chunks(self):
         payload = b"lesson-pptx" * 500000
 
