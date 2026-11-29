@@ -70,7 +70,8 @@ class BridgeSafetyTests(unittest.TestCase):
 
     def test_upload_returns_sha256_and_job_limit_exists(self):
         source = MODULE.read_text(encoding="utf-8")
-        self.assertIn("hashlib.sha256(raw).hexdigest()", source)
+        self.assertIn("digest.hexdigest()", source)
+        self.assertIn('"sha256": sha256_hex', source)
         self.assertIn("MAX_ACTIVE_JOBS", source)
 
     def test_runner_timeout_is_bounded(self):
@@ -155,6 +156,69 @@ class BridgeSafetyTests(unittest.TestCase):
             bridge.DB_PATH = old_db
             bridge.JOBS.clear()
             bridge.JOBS.update(old_jobs)
+
+
+    def test_upload_store_reuses_same_file_for_same_idempotency_key(self):
+        import hashlib
+        import tempfile
+        from pathlib import Path
+        old_db, old_work = bridge.DB_PATH, bridge.WORK
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                bridge.DB_PATH = Path(tmp) / "bridge.sqlite3"
+                bridge.WORK = Path(tmp) / "workspace"
+                bridge.WORK.mkdir()
+                payload = b"pptx-upload-idempotency"
+                first = Path(tmp) / "first.tmp"
+                second = Path(tmp) / "second.tmp"
+                first.write_bytes(payload)
+                second.write_bytes(payload)
+                digest = hashlib.sha256(payload).hexdigest()
+                upload_id, created = bridge.store_upload_file(first, "lesson.pptx", len(payload), digest, "relay-1:source")
+                reused_id, created_again = bridge.store_upload_file(second, "lesson.pptx", len(payload), digest, "relay-1:source")
+                self.assertTrue(created)
+                self.assertFalse(created_again)
+                self.assertEqual(upload_id, reused_id)
+                self.assertEqual((bridge.WORK / "uploads" / upload_id / "lesson.pptx").read_bytes(), payload)
+                self.assertTrue(second.exists())
+        finally:
+            bridge.DB_PATH, bridge.WORK = old_db, old_work
+
+    def test_upload_store_rejects_changed_file_for_existing_key(self):
+        import hashlib
+        import tempfile
+        from pathlib import Path
+        old_db, old_work = bridge.DB_PATH, bridge.WORK
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                bridge.DB_PATH = Path(tmp) / "bridge.sqlite3"
+                bridge.WORK = Path(tmp) / "workspace"
+                bridge.WORK.mkdir()
+                first_payload, changed_payload = b"first-pptx", b"changed-pptx"
+                first = Path(tmp) / "first.tmp"
+                changed = Path(tmp) / "changed.tmp"
+                first.write_bytes(first_payload)
+                changed.write_bytes(changed_payload)
+                bridge.store_upload_file(first, "lesson.pptx", len(first_payload),
+                                         hashlib.sha256(first_payload).hexdigest(), "relay-2:source")
+                with self.assertRaisesRegex(ValueError, "different_file"):
+                    bridge.store_upload_file(changed, "lesson.pptx", len(changed_payload),
+                                             hashlib.sha256(changed_payload).hexdigest(), "relay-2:source")
+        finally:
+            bridge.DB_PATH, bridge.WORK = old_db, old_work
+
+    def test_bridge_upload_handler_streams_bounded_chunks_to_disk(self):
+        source = MODULE.read_text(encoding="utf-8")
+        start = source.index('if path == "/v1/uploads":')
+        end = source.index("data = self.read_json()", start)
+        upload_handler = source[start:end]
+        self.assertIn("self.rfile.read(min(UPLOAD_CHUNK_SIZE, remaining))", upload_handler)
+        self.assertNotIn("self.rfile.read(size)", upload_handler)
+        self.assertIn("zipfile.ZipFile(temp_path)", upload_handler)
+
+    def test_upload_idempotency_table_is_created(self):
+        source = MODULE.read_text(encoding="utf-8")
+        self.assertIn("CREATE TABLE IF NOT EXISTS uploads", source)
 
 if __name__ == "__main__":
     unittest.main()
