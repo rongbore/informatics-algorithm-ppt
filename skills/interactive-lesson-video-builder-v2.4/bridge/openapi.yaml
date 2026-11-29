@@ -1,0 +1,85 @@
+openapi: 3.1.0
+info:
+  title: Interactive Lesson Video Local Bridge
+  version: 0.1.0-experimental
+  description: >
+    Local-only API contract. This endpoint binds to 127.0.0.1 and is not directly
+    reachable from ChatGPT cloud. A separately secured HTTPS connector/gateway
+    must be deployed before remote ChatGPT integration.
+servers:
+  - url: http://127.0.0.1:8765
+security:
+  - bearerAuth: []
+paths:
+  /health:
+    get:
+      summary: Local engine health
+      responses:
+        "200": { description: Health and runner availability }
+  /v1/uploads:
+    post:
+      summary: Upload one PPTX as raw request body
+      parameters:
+        - in: query
+          name: filename
+          required: true
+          schema: { type: string, pattern: "^[^/\\\\]+\\.pptx$" }
+      requestBody:
+        required: true
+        content:
+          application/vnd.openxmlformats-officedocument.presentationml.presentation:
+            schema: { type: string, format: binary }
+      responses:
+        "201": { description: Upload stored }
+  /v1/jobs/prepare:
+    post:
+      summary: Run V2.6 Prepare with Skill-authored narration
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [upload_id, narration]
+              properties:
+                upload_id: { type: string, format: uuid }
+                tts_provider: { type: string, enum: [tencent, local], default: tencent }
+                narration: { type: object, required: [slides] }
+      responses:
+        "202": { description: Prepare job queued }
+  /v1/jobs/render:
+    post:
+      summary: Run V2.6 Render with verified alignment and storyboard
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [prepare_job_id, alignment_decisions, storyboard]
+              properties:
+                prepare_job_id: { type: string, format: uuid }
+                alignment_decisions: { type: object }
+                storyboard: { type: object }
+      responses:
+        "202": { description: Render job queued }
+  /v1/jobs:
+    get:
+      summary: List jobs
+      responses:
+        "200": { description: Job list }
+  /v1/jobs/{job_id}:
+    get:
+      summary: Get job status
+      parameters:
+        - in: path
+          name: job_id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: Job status }
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
