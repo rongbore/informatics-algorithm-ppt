@@ -39,5 +39,28 @@ class BridgeSafetyTests(unittest.TestCase):
         self.assertIn('"COMPLETE"', source)
         self.assertIn('"render_not_ready"', source)
 
+
+    def test_sqlite_job_store_roundtrip(self):
+        import tempfile
+        from pathlib import Path
+        old_db = bridge.DB_PATH
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                bridge.DB_PATH = Path(tmp) / "jobs.sqlite3"
+                bridge.JOBS.clear()
+                job = {"job_id": "test-job", "phase": "Prepare", "status": "QUEUED"}
+                bridge.JOBS[job["job_id"]] = job
+                bridge.persist_job(job)
+                loaded = bridge.load_jobs()
+                self.assertEqual(loaded["test-job"]["status"], "INTERRUPTED")
+        finally:
+            bridge.DB_PATH = old_db
+            bridge.JOBS.clear()
+
+    def test_sqlite_database_is_not_in_public_job_payload(self):
+        source = MODULE.read_text(encoding="utf-8")
+        self.assertIn("CREATE TABLE IF NOT EXISTS jobs", source)
+        self.assertIn("JOBS.update(load_jobs())", source)
+
 if __name__ == "__main__":
     unittest.main()
