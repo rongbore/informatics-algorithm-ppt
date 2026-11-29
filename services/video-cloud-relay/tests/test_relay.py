@@ -170,5 +170,32 @@ class RelayTests(unittest.TestCase):
     def test_storage_backend_defaults_to_local(self):
         self.assertEqual(relay.STORAGE_BACKEND, "local")
 
+
+    def test_binary_stream_is_bounded_and_closes_reader(self):
+        payload = b"x" * (3 * 1024 * 1024 + 17)
+        reader = io.BytesIO(payload)
+        blocks = list(relay.stream_object(reader))
+        self.assertEqual(b"".join(blocks), payload)
+        self.assertTrue(all(len(block) <= 1024 * 1024 for block in blocks))
+        self.assertTrue(reader.closed)
+
+    def test_binary_stream_closes_on_early_exit(self):
+        reader = io.BytesIO(b"x" * (2 * 1024 * 1024))
+        stream = relay.stream_object(reader)
+        next(stream)
+        stream.close()
+        self.assertTrue(reader.closed)
+
+    def test_attachment_header_supports_chinese_filename(self):
+        from urllib.parse import unquote
+        filename = "并查集课堂课件.pptx"
+        header = relay.attachment_header(filename)
+        self.assertTrue(header.isascii())
+        self.assertEqual(unquote(header.split("''", 1)[1]), filename)
+
+    def test_container_copies_storage_module(self):
+        dockerfile = (MODULE.parent / "Dockerfile").read_text(encoding="utf-8")
+        self.assertIn("COPY app.py storage.py ./", dockerfile)
+
 if __name__ == "__main__":
     unittest.main()
