@@ -1,4 +1,4 @@
-import importlib.util,json,pathlib,shutil,subprocess,tempfile,unittest,xml.etree.ElementTree as ET
+import importlib.util,json,pathlib,shutil,subprocess,sys,tempfile,unittest,xml.etree.ElementTree as ET
 ROOT=pathlib.Path(__file__).resolve().parents[1]/"scripts"
 def load(name):
  p=ROOT/name;s=importlib.util.spec_from_file_location(name[:-3],p);m=importlib.util.module_from_spec(s);s.loader.exec_module(m);return m
@@ -31,7 +31,8 @@ class DsuAnimationIntegrationTests(unittest.TestCase):
     sl=prs.slides.add_slide(prs.slide_layouts[6]);box=sl.shapes.add_textbox(Inches(1),Inches(1),Inches(8),Inches(1))
     box.text=["亲戚","修建围栏","食物链","银河英雄传说"][i%4]
    prs.save(ppt);out=td/"animations"
-   subprocess.run(["python",str(ROOT/"build_dsu_v30_animations.py"),"--pptx",str(ppt),"--out",str(out)],check=True,capture_output=True)
+   result=subprocess.run([sys.executable,str(ROOT/"build_dsu_v30_animations.py"),"--pptx",str(ppt),"--out",str(out)],capture_output=True,text=True)
+   self.assertEqual(result.returncode,0,msg=f"Animation renderer failed.\\nSTDOUT:\\n{result.stdout}\\nSTDERR:\\n{result.stderr}")
    manifest=json.loads((out/"animation_manifest.json").read_text(encoding="utf-8"))
    self.assertEqual(len(manifest["animations"]),4)
    for row in manifest["animations"]:
