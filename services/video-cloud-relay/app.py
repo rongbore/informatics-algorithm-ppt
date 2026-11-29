@@ -188,10 +188,8 @@ def readiness():
         validate_runtime_config()
         with connect() as c:
             c.execute("SELECT 1").fetchone()
-        if STORAGE_BACKEND == "local":
-            root = getattr(STORAGE, "root", None)
-            if root is None or not root.is_dir() or not os.access(root, os.W_OK):
-                raise RuntimeError("local storage is unavailable")
+        if not STORAGE.check_ready():
+            raise RuntimeError("object storage is unavailable")
     except Exception:
         raise HTTPException(503, "service_not_ready")
     return {"status": "ready", "service": "video-cloud-relay"}
