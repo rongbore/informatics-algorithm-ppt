@@ -3,6 +3,9 @@ import http.client
 import json
 import os
 import sys
+import math
+import subprocess
+import shutil
 import tempfile
 import time
 import threading
@@ -121,6 +124,34 @@ def safe_archive_name(name):
         raise ValueError("Unsafe artifact name in local bridge response")
     return path.as_posix()
 
+
+
+def probe_video(path):
+    """Fail closed when a delivery is missing readable 1080p video or audio."""
+    executable = os.environ.get("VIDEO_FFPROBE_PATH") or shutil.which("ffprobe")
+    if not executable:
+        raise RuntimeError("FFprobe is required for video delivery")
+    try:
+        result = subprocess.run(
+            [executable, "-v", "error", "-show_format", "-show_streams",
+             "-of", "json", str(path)],
+            capture_output=True, text=True, timeout=60, check=True)
+        metadata = json.loads(result.stdout)
+        streams = metadata.get("streams", [])
+        video = [x for x in streams if x.get("codec_type") == "video"
+                 and not x.get("disposition", {}).get("attached_pic", 0)]
+        audio = [x for x in streams if x.get("codec_type") == "audio"]
+        duration = float(metadata.get("format", {}).get("duration", 0))
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError) as exc:
+        raise RuntimeError("FFprobe could not inspect video") from exc
+    if not video or not any(x.get("width") == 1920 and x.get("height") == 1080 for x in video):
+        raise RuntimeError("Delivery video must contain a 1920x1080 stream")
+    if not audio:
+        raise RuntimeError("Delivery video is missing audio")
+    if not math.isfinite(duration) or duration <= 0:
+        raise RuntimeError("Delivery video has invalid duration")
+    return {"width": 1920, "height": 1080, "duration_seconds": duration,
+            "audio_tracks": len(audio)}
 
 
 def validate_delivery_manifest(rows):
@@ -319,6 +350,8 @@ def process(job):
                     download_to_file(LOCAL + row["download"], LOCAL_TOKEN, artifact_path, timeout=900)
                     if artifact_path.stat().st_size == 0:
                         raise RuntimeError("Empty delivery artifact")
+                    if row["name"].lower().endswith(".mp4"):
+                        probe_video(artifact_path)
                     archive.write(artifact_path, arcname=safe_archive_name(row["name"]))
                     artifact_path.unlink()
 
