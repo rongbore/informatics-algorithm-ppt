@@ -98,7 +98,8 @@ class BridgeSafetyTests(unittest.TestCase):
                 self.assertEqual(saved["job_id"], "phase-job-1")
                 duplicate = {
                     "job_id": "phase-job-2", "phase": "Prepare", "status": "QUEUED",
-                    "idempotency_key": "relay-job-123:prepare"
+                    "idempotency_key": "relay-job-123:prepare",
+                    "request_sha256": bridge.request_fingerprint({"phase": "Prepare", "narration": {"slides": []}, "tts_provider": "local"})
                 }
                 existing, created_again = bridge.register_idempotent_job(duplicate)
                 self.assertFalse(created_again)
