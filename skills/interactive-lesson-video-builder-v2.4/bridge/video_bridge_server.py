@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Experimental authenticated loopback adapter for the V2.6 PowerShell runner."""
-import json, os, re, secrets, subprocess, threading, uuid
+import json, os, re, secrets, sqlite3, subprocess, threading, uuid
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -11,9 +11,47 @@ RUNNER = ENGINE / "scripts" / "run_video_builder_v2_6.ps1"
 WORK = Path(os.environ.get("VIDEO_BRIDGE_WORKDIR", ENGINE / "bridge_workspace")).resolve()
 TOKEN = os.environ.get("VIDEO_BRIDGE_TOKEN", "")
 PORT = int(os.environ.get("VIDEO_BRIDGE_PORT", "8765"))
+DB_PATH = Path(os.environ.get("VIDEO_BRIDGE_DB", WORK / "bridge_jobs.sqlite3")).resolve()
 MAX_UPLOAD = 500 * 1024 * 1024
 JOBS = {}
 LOCK = threading.Lock()
+
+def db_connect():
+    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(DB_PATH, timeout=15)
+    conn.execute("CREATE TABLE IF NOT EXISTS jobs (job_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at TEXT NOT NULL)")
+    return conn
+
+def persist_job(job):
+    payload = json.dumps(job, ensure_ascii=False)
+    with db_connect() as conn:
+        conn.execute("INSERT INTO jobs(job_id,payload,updated_at) VALUES(?,?,?) ON CONFLICT(job_id) DO UPDATE SET payload=excluded.payload, updated_at=excluded.updated_at", (job["job_id"], payload, utcnow()))
+
+def load_jobs():
+    with db_connect() as conn:
+        rows = conn.execute("SELECT payload FROM jobs").fetchall()
+    restored = {}
+    for (payload,) in rows:
+        try:
+            item = json.loads(payload)
+            if isinstance(item, dict) and item.get("job_id"):
+                if item.get("status") in ("QUEUED", "IN_PROGRESS"):
+                    item["status"] = "INTERRUPTED"
+                    item["recovery_note"] = "Bridge restarted during execution; inspect output before retry."
+                restored[item["job_id"]] = item
+        except (ValueError, TypeError):
+            continue
+    return restored
+
+def update_job(job_id, **changes):
+    with LOCK:
+        item = JOBS.get(job_id)
+        if item is None:
+            return
+        item.update(changes)
+        snapshot = dict(item)
+    persist_job(snapshot)
+
 
 def utcnow():
     return datetime.now(timezone.utc).isoformat()
@@ -23,9 +61,7 @@ def write_json(path, value):
     path.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8")
 
 def execute(job_id, phase, args, output_dir):
-    with LOCK:
-        JOBS[job_id]["status"] = "IN_PROGRESS"
-        JOBS[job_id]["started_at"] = utcnow()
+    update_job(job_id, status="IN_PROGRESS", started_at=utcnow())
     try:
         output_dir.mkdir(parents=True, exist_ok=True)
         proc = subprocess.Popen(
@@ -44,11 +80,9 @@ def execute(job_id, phase, args, output_dir):
                 status = json.loads(manifest.read_text(encoding="utf-8-sig")).get("status", "RENDERED_UNVERIFIED")
             except Exception:
                 status = "RENDERED_UNVERIFIED"
-        with LOCK:
-            JOBS[job_id].update(status=status, exit_code=proc.returncode, finished_at=utcnow())
+        update_job(job_id, status=status, exit_code=proc.returncode, finished_at=utcnow())
     except Exception as exc:
-        with LOCK:
-            JOBS[job_id].update(status="INCOMPLETE", error=str(exc), finished_at=utcnow())
+        update_job(job_id, status="INCOMPLETE", error=str(exc), finished_at=utcnow())
 
 class API(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
@@ -196,6 +230,7 @@ class API(BaseHTTPRequestHandler):
                        "created_at": utcnow(), "source_pptx": str(found[0]), "job_root": str(job_root)}
                 with LOCK:
                     JOBS[job_id] = job
+                persist_job(job)
                 threading.Thread(target=execute, args=(job_id, "Prepare", args, output), daemon=True).start()
                 return self.reply(202, job)
 
@@ -223,6 +258,7 @@ class API(BaseHTTPRequestHandler):
                        "created_at": utcnow(), "source_pptx": previous["source_pptx"], "job_root": str(job_root)}
                 with LOCK:
                     JOBS[job_id] = job
+                persist_job(job)
                 threading.Thread(target=execute, args=(job_id, "Render", args, job_root / "output"), daemon=True).start()
                 return self.reply(202, job)
         except (ValueError, json.JSONDecodeError) as exc:
@@ -235,5 +271,7 @@ if __name__ == "__main__":
     if not RUNNER.is_file():
         raise SystemExit("V2.6 runner missing: " + str(RUNNER))
     WORK.mkdir(parents=True, exist_ok=True)
+    JOBS.update(load_jobs())
+    print("Restored", len(JOBS), "job records from SQLite.")
     print("Local bridge: http://127.0.0.1:" + str(PORT))
     ThreadingHTTPServer(("127.0.0.1", PORT), API).serve_forever()
