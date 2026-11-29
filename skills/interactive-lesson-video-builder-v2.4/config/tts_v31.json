@@ -1,5 +1,5 @@
 {
-  "schema_version": "3.1",
+  "schema_version": "3.2",
   "default_provider": "tencent",
   "fallback_provider": "local",
   "cloud_policy": {
@@ -32,7 +32,25 @@
   "audio": {
     "sample_rate": 24000,
     "channels": 1,
-    "format": "mp3"
+    "format": "mp3",
+    "mastering_profiles": {
+      "coach_clear": {
+        "target_loudness_lufs": -16,
+        "true_peak_dbtp": -1.5,
+        "description": "Mild presence EQ, gentle compression, peak limiting and loudness normalization. Does not alter TTS prosody."
+      },
+      "coach_warm": {
+        "target_loudness_lufs": -16,
+        "true_peak_dbtp": -1.5,
+        "description": "Warmer tonal balance with gentle compression and loudness normalization."
+      },
+      "neutral": {
+        "target_loudness_lufs": -16,
+        "true_peak_dbtp": -1.5,
+        "description": "Loudness normalization only."
+      }
+    },
+    "default_mastering_profile": "coach_clear"
   },
   "human_review_required": true,
   "auto_approved": false
