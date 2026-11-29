@@ -69,6 +69,7 @@ class WorkerStreamingTests(unittest.TestCase):
             self.assertEqual(parse_qs(parsed.query)["sha256"], [worker.sha256_file(path)])
             with zipfile.ZipFile(path) as archive:
                 self.assertEqual(archive.read("qa.json"), b"QA fixture")
+                self.assertEqual(archive.read("lesson.mp4"), b"QA fixture")
             delivered.append(True)
             return b'{}', {}
 
@@ -84,7 +85,7 @@ class WorkerStreamingTests(unittest.TestCase):
                 self.assertEqual(data["idempotency_key"], jid+":render")
                 return {"job_id":"render"}
             if path.endswith("/artifacts"):
-                return {"artifacts":[{"name":"qa.json","download":"/qa"}]}
+                return {"artifacts":[{"name":"qa.json","download":"/qa"}, {"name":"lesson.mp4","download":"/video"}]}
             if path.endswith("/prep"):
                 return {"status":"PREPARE_COMPLETE"}
             if path.endswith("/render") and method == "GET":
@@ -112,6 +113,17 @@ class WorkerStreamingTests(unittest.TestCase):
             self.assertTrue(any(x.endswith("/fail") for x in calls))
             self.assertFalse(any(x.endswith("/prepare") for x in calls))
         self.assertEqual(list(worker.ROOT.glob("video-job-*")), [])
+
+    def test_delivery_manifest_requires_mp4(self):
+        with self.assertRaisesRegex(RuntimeError, "missing MP4"):
+            worker.validate_delivery_manifest([{"name":"qa.json"}])
+        self.assertIn("lesson.mp4", worker.validate_delivery_manifest(
+            [{"name":"lesson.mp4"}, {"name":"qa.json"}]))
+
+    def test_delivery_manifest_rejects_duplicate_names(self):
+        with self.assertRaisesRegex(RuntimeError, "Duplicate"):
+            worker.validate_delivery_manifest(
+                [{"name":"lesson.mp4"}, {"name":"LESSON.MP4"}])
 
     def test_relay_url_requires_https(self):
         for url in ("http://relay.example.com", "relay.example.com", "ftp://relay.example.com"):
