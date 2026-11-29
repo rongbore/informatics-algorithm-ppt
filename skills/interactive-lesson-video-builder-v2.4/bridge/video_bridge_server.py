@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Experimental authenticated loopback adapter for the V2.6 PowerShell runner."""
-import json, os, re, secrets, sqlite3, subprocess, threading, uuid
+import json, os, re, secrets, sqlite3, subprocess, threading, uuid, zipfile, hashlib, io
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -13,6 +13,8 @@ TOKEN = os.environ.get("VIDEO_BRIDGE_TOKEN", "")
 PORT = int(os.environ.get("VIDEO_BRIDGE_PORT", "8765"))
 DB_PATH = Path(os.environ.get("VIDEO_BRIDGE_DB", WORK / "bridge_jobs.sqlite3")).resolve()
 MAX_UPLOAD = 500 * 1024 * 1024
+MAX_ACTIVE_JOBS = 2
+RUNNER_TIMEOUT_SECONDS = int(os.environ.get('VIDEO_BRIDGE_TIMEOUT_SECONDS', '7200'))
 JOBS = {}
 LOCK = threading.Lock()
 
@@ -197,12 +199,18 @@ class API(BaseHTTPRequestHandler):
                 raw = self.rfile.read(size)
                 if len(raw) != size or not raw.startswith(b"PK"):
                     return self.reply(400, {"error": "invalid_pptx_payload"})
+                try:
+                    with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+                        if "ppt/presentation.xml" not in archive.namelist() or archive.testzip() is not None:
+                            return self.reply(400, {"error": "pptx_package_invalid"})
+                except (zipfile.BadZipFile, OSError):
+                    return self.reply(400, {"error": "pptx_package_invalid"})
                 upload_id = str(uuid.uuid4())
                 folder = WORK / "uploads" / upload_id
                 folder.mkdir(parents=True, exist_ok=False)
                 target = folder / filename
                 target.write_bytes(raw)
-                return self.reply(201, {"upload_id": upload_id, "filename": filename, "bytes": size})
+                return self.reply(201, {"upload_id": upload_id, "filename": filename, "bytes": size, "sha256": hashlib.sha256(raw).hexdigest()})
 
             data = self.read_json()
             if path == "/v1/jobs/prepare":
@@ -215,7 +223,11 @@ class API(BaseHTTPRequestHandler):
                 narration = data.get("narration")
                 if not isinstance(narration, dict) or not isinstance(narration.get("slides"), list):
                     return self.reply(400, {"error": "narration_requires_slides_array"})
-                provider = data.get("tts_provider", "tencent")
+                with LOCK:
+                    active = sum(1 for item in JOBS.values() if item.get("status") in ("QUEUED", "IN_PROGRESS"))
+                if active >= MAX_ACTIVE_JOBS:
+                    return self.reply(429, {"error": "active_job_limit_reached"})
+                provider = data.get("tts_provider", "local")
                 if provider not in ("tencent", "local"):
                     return self.reply(400, {"error": "provider_must_be_tencent_or_local"})
                 job_id = str(uuid.uuid4())
@@ -260,7 +272,7 @@ class API(BaseHTTPRequestHandler):
                     JOBS[job_id] = job
                 persist_job(job)
                 threading.Thread(target=execute, args=(job_id, "Render", args, job_root / "output"), daemon=True).start()
-                return self.reply(202, job)
+                return self.reply(202, self.public_job(job))
         except (ValueError, json.JSONDecodeError) as exc:
             return self.reply(400, {"error": str(exc)})
         return self.reply(404, {"error": "not_found"})
