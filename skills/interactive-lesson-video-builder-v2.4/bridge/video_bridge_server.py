@@ -232,7 +232,7 @@ class API(BaseHTTPRequestHandler):
                     JOBS[job_id] = job
                 persist_job(job)
                 threading.Thread(target=execute, args=(job_id, "Prepare", args, output), daemon=True).start()
-                return self.reply(202, job)
+                return self.reply(202, self.public_job(job))
 
             if path == "/v1/jobs/render":
                 previous_id = data.get("prepare_job_id", "")
