@@ -48,3 +48,9 @@ The Worker sends a stable idempotency key for each relay job phase: `<relay-job-
 After a bridge restart, jobs that were still `QUEUED` or `IN_PROGRESS` are restored as `INTERRUPTED`. A retry with the same key returns that interrupted record; it does not silently rerun a phase whose output may be incomplete. Inspect the local job workspace and logs before deciding whether to start a fresh, explicitly authorized job. Completed Prepare/Render records remain available and can be returned to a retried Worker.
 
 This is at-most-once runner creation per phase key, not automatic resumption of a PowerShell process. The Worker fails safely on an interrupted phase rather than duplicating potentially expensive rendering.
+
+## Disk-streamed, idempotent PPTX uploads
+
+The local upload endpoint reads the declared request body in bounded 1 MiB blocks, writes it to a staging file, incrementally computes SHA-256, and validates the PPTX ZIP package from disk before moving it into the upload workspace. It does not buffer the complete deck in memory.
+
+The Worker supplies the stable upload key `<relay-job-id>:source`. The bridge records the key, file digest, filename, size and upload ID in SQLite. Repeating an identical upload reuses the original upload ID; reusing the key for different file bytes or metadata is rejected. Legacy clients that omit the key continue to receive a new upload each time.
