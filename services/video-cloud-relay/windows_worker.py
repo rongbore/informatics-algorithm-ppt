@@ -24,6 +24,19 @@ CHUNK_SIZE = 1024 * 1024
 HEARTBEAT_SECONDS = max(5, int(os.environ.get("VIDEO_WORKER_HEARTBEAT_SECONDS", "30")))
 
 
+def validate_relay_url(url=RELAY):
+    """Never send the worker bearer token to an unencrypted relay endpoint."""
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme.lower() != "https" or not parsed.hostname:
+        raise ValueError("RELAY_URL must be an absolute HTTPS URL")
+    if parsed.username or parsed.password or parsed.query or parsed.fragment:
+        raise ValueError("RELAY_URL must not contain credentials, query parameters or fragments")
+    try:
+        _ = parsed.port
+    except ValueError as exc:
+        raise ValueError("RELAY_URL contains an invalid port") from exc
+    return url.rstrip("/")
+
 def request(url, token, method="GET", data=None, content_type="application/json", timeout=120):
     headers = {"Authorization": "Bearer " + token}
     body = data
@@ -148,10 +161,14 @@ def check_bridge_ready(timeout=5):
         raise RuntimeError("Local video bridge reports an unexpected network bind")
     return health
 
-def wait_job(job_id, terminal, timeout=7200):
+def wait_job(job_id, terminal, timeout=7200, abort_event=None):
     end = time.time() + timeout
     while time.time() < end:
+        if abort_event is not None and abort_event.is_set():
+            raise RuntimeError("Worker lease lost while waiting for local video job")
         state = json_request(LOCAL + "/v1/jobs/" + job_id, LOCAL_TOKEN)
+        if abort_event is not None and abort_event.is_set():
+            raise RuntimeError("Worker lease lost while waiting for local video job")
         if state.get("status") in terminal:
             return state
         time.sleep(3)
@@ -242,7 +259,7 @@ def process(job):
                 "tts_provider": payload.get("tts_provider", "local"),
                 "idempotency_key": jid + ":prepare"
             })
-            prep_state = wait_job(prepared["job_id"], {"PREPARE_COMPLETE", "INCOMPLETE", "INTERRUPTED"})
+            prep_state = wait_job(prepared["job_id"], {"PREPARE_COMPLETE", "INCOMPLETE", "INTERRUPTED"}, abort_event=lease_lost)
             if prep_state["status"] != "PREPARE_COMPLETE":
                 raise RuntimeError("Local Prepare failed")
             update_progress(35, "Preparation complete")
@@ -258,7 +275,7 @@ def process(job):
             render_state = wait_job(rendered["job_id"], {
                 "COMPLETE", "QA_PASSED_REVIEW_REQUIRED", "APPROVED",
                 "RENDERED_UNVERIFIED", "INCOMPLETE", "INTERRUPTED"
-            })
+            }, abort_event=lease_lost)
             if render_state["status"] not in (
                 "COMPLETE", "QA_PASSED_REVIEW_REQUIRED", "APPROVED", "RENDERED_UNVERIFIED"
             ):
@@ -306,6 +323,7 @@ def process(job):
         heartbeat_thread.join(timeout=2)
 
 def main():
+    validate_relay_url()
     validate_local_bridge_url()
     while True:
         try:
