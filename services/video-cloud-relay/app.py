@@ -79,6 +79,14 @@ def public(row):
             "progress_percent": row["progress"], "message": row["message"],
             "created_at": row["created"], "updated_at": row["updated"]}
 
+def valid_pptx(raw: bytes):
+    """Backward-compatible in-memory validator for small payloads and legacy tests."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+            return "ppt/presentation.xml" in set(archive.namelist()) and archive.testzip() is None
+    except (zipfile.BadZipFile, OSError):
+        return False
+
 def valid_pptx_file(path: Path):
     try:
         with zipfile.ZipFile(path) as z:
