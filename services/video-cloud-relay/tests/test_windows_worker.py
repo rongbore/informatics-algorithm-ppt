@@ -100,6 +100,7 @@ class WorkerStreamingTests(unittest.TestCase):
         with patch.object(worker, "download_to_file", side_effect=download), \
              patch.object(worker, "upload_file", side_effect=upload), \
              patch.object(worker, "json_request", side_effect=dispatch), \
+             patch.object(worker, "probe_video", return_value={}), \
              patch.object(worker, "HEARTBEAT_SECONDS", 3600):
             worker.process(job)
             self.assertEqual(delivered, [True])
@@ -124,6 +125,28 @@ class WorkerStreamingTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "Duplicate"):
             worker.validate_delivery_manifest(
                 [{"name":"lesson.mp4"}, {"name":"LESSON.MP4"}])
+
+    def test_probe_video_rejects_missing_audio_and_wrong_resolution(self):
+        from types import SimpleNamespace
+        metadata = {"format":{"duration":"12.5"}, "streams":[
+            {"codec_type":"video","width":1920,"height":1080},
+            {"codec_type":"audio"}]}
+        with patch.object(worker.shutil, "which", return_value="ffprobe"), \
+             patch.object(worker.subprocess, "run") as run:
+            run.side_effect = lambda *a, **k: SimpleNamespace(stdout=json.dumps(metadata))
+            self.assertEqual(worker.probe_video(Path("fixture.mp4"))["duration_seconds"], 12.5)
+            metadata["streams"].pop()
+            with self.assertRaisesRegex(RuntimeError, "missing audio"):
+                worker.probe_video(Path("fixture.mp4"))
+            metadata["streams"][0]["width"] = 1280
+            with self.assertRaisesRegex(RuntimeError, "1920x1080"):
+                worker.probe_video(Path("fixture.mp4"))
+
+    def test_probe_video_requires_ffprobe(self):
+        with patch.dict(worker.os.environ, {"VIDEO_FFPROBE_PATH":""}), \
+             patch.object(worker.shutil, "which", return_value=None):
+            with self.assertRaisesRegex(RuntimeError, "FFprobe is required"):
+                worker.probe_video(Path("fixture.mp4"))
 
     def test_relay_url_requires_https(self):
         for url in ("http://relay.example.com", "relay.example.com", "ftp://relay.example.com"):
