@@ -43,6 +43,76 @@ class WorkerStreamingTests(unittest.TestCase):
     def tearDownClass(cls):
         WORKDIR.cleanup()
 
+    def test_worker_process_lifecycle_and_source_integrity(self):
+        import zipfile
+        from urllib.parse import urlsplit, parse_qs
+        source = b"synthetic source fixture"
+        jid = "test-job"
+        job = {"job_id": jid, "lease_id": "lease", "filename": "lesson.pptx",
+               "download_path": "/source", "payload": {
+                   "size_bytes": len(source), "sha256": hashlib.sha256(source).hexdigest(),
+                   "narration": {}, "alignment_decisions": [], "storyboard": [],
+                   "tts_provider": "local"}}
+        calls = []
+        delivered = []
+
+        def download(url, token, destination, **kwargs):
+            Path(destination).write_bytes(source if "/source?" in url else b"QA fixture")
+
+        def upload(url, token, path, content_type, **kwargs):
+            parsed = urlsplit(url)
+            if parsed.path == "/v1/uploads":
+                self.assertEqual(Path(path).read_bytes(), source)
+                self.assertEqual(parse_qs(parsed.query)["idempotency_key"], [jid+":source"])
+                return b'{"upload_id":"up"}', {}
+            self.assertTrue(parsed.path.endswith("/artifact"))
+            self.assertEqual(parse_qs(parsed.query)["sha256"], [worker.sha256_file(path)])
+            with zipfile.ZipFile(path) as archive:
+                self.assertEqual(archive.read("qa.json"), b"QA fixture")
+            delivered.append(True)
+            return b'{}', {}
+
+        def api(url, token, method="GET", data=None, **kwargs):
+            path = urlsplit(url).path
+            calls.append(path)
+            if path.endswith("/heartbeat") or path.endswith("/complete") or path.endswith("/fail"):
+                return {}
+            if path.endswith("/prepare"):
+                self.assertEqual(data["idempotency_key"], jid+":prepare")
+                return {"job_id":"prep"}
+            if path.endswith("/render"):
+                self.assertEqual(data["idempotency_key"], jid+":render")
+                return {"job_id":"render"}
+            if path.endswith("/artifacts"):
+                return {"artifacts":[{"name":"qa.json","download":"/qa"}]}
+            if path.endswith("/prep"):
+                return {"status":"PREPARE_COMPLETE"}
+            if path.endswith("/render") and method == "GET":
+                return {"status":"RENDERED_UNVERIFIED"}
+            raise AssertionError(path)
+
+        def dispatch(url, token, method="GET", data=None, **kwargs):
+            if urlsplit(url).path == "/v1/jobs/render" and method == "GET":
+                return {"status":"RENDERED_UNVERIFIED"}
+            return api(url, token, method, data, **kwargs)
+
+        with patch.object(worker, "download_to_file", side_effect=download), \
+             patch.object(worker, "upload_file", side_effect=upload), \
+             patch.object(worker, "json_request", side_effect=dispatch), \
+             patch.object(worker, "HEARTBEAT_SECONDS", 3600):
+            worker.process(job)
+            self.assertEqual(delivered, [True])
+            self.assertTrue(any(x.endswith("/complete") for x in calls))
+            self.assertFalse(any(x.endswith("/fail") for x in calls))
+            calls.clear()
+            job["payload"]["sha256"] = "0"*64
+            with self.assertRaisesRegex(RuntimeError, "SHA-256 mismatch"):
+                worker.process(job)
+            self.assertEqual(delivered, [True])
+            self.assertTrue(any(x.endswith("/fail") for x in calls))
+            self.assertFalse(any(x.endswith("/prepare") for x in calls))
+        self.assertEqual(list(worker.ROOT.glob("video-job-*")), [])
+
     def test_relay_url_requires_https(self):
         for url in ("http://relay.example.com", "relay.example.com", "ftp://relay.example.com"):
             with self.assertRaises(ValueError):
