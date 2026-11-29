@@ -23,8 +23,6 @@ class BridgeSafetyTests(unittest.TestCase):
         self.assertIn('("tencent", "local")', source)
         self.assertNotIn('shell=True', source)
 
-if __name__ == "__main__":
-    unittest.main()
 
     def test_artifact_download_uses_server_generated_id(self):
         source = MODULE.read_text(encoding="utf-8")
@@ -40,3 +38,6 @@ if __name__ == "__main__":
         source = MODULE.read_text(encoding="utf-8")
         self.assertIn('"COMPLETE"', source)
         self.assertIn('"render_not_ready"', source)
+
+if __name__ == "__main__":
+    unittest.main()
