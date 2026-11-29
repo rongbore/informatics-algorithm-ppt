@@ -157,5 +157,18 @@ class RelayTests(unittest.TestCase):
         result = store.put_file("job-b/delivery.zip", source)
         self.assertEqual(result.read_bytes(), expected)
 
+
+    def test_local_storage_streaming_reader_round_trip(self):
+        from storage import LocalPrivateStorage
+        store = LocalPrivateStorage(Path(TMP.name) / "round-trip-store")
+        payload = b"streamed-object" * 4096
+        store.put_bytes("job-c/source.pptx", payload)
+        with store.open_reader("job-c/source.pptx") as reader:
+            self.assertEqual(reader.read(), payload)
+        self.assertTrue(store.exists("job-c/source.pptx"))
+
+    def test_storage_backend_defaults_to_local(self):
+        self.assertEqual(relay.STORAGE_BACKEND, "local")
+
 if __name__ == "__main__":
     unittest.main()
