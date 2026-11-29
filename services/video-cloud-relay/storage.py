@@ -61,6 +61,9 @@ class LocalPrivateStorage:
     def exists(self, key: str) -> bool:
         return self._path(key).is_file()
 
+    def check_ready(self) -> bool:
+        return self.root.is_dir() and os.access(self.root, os.W_OK)
+
 
 class S3PrivateStorage:
     """S3-compatible private bucket adapter. Never enables public ACLs."""
@@ -95,6 +98,11 @@ class S3PrivateStorage:
 
     def open_reader(self, key: str):
         return self.client.get_object(Bucket=self.bucket, Key=self._key(key))["Body"]
+
+    def check_ready(self) -> bool:
+        """Verify the configured bucket is reachable with current credentials."""
+        self.client.head_bucket(Bucket=self.bucket)
+        return True
 
     def exists(self, key: str) -> bool:
         try:
