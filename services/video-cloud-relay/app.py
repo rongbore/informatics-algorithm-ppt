@@ -204,9 +204,12 @@ def create_job(body: CreateJob, authorization: str | None = Header(default=None)
     if body.size_bytes > MAX_UPLOAD:
         raise HTTPException(413, "upload_too_large")
     with connect() as c:
+        c.execute("BEGIN IMMEDIATE")
         existing = c.execute("SELECT * FROM jobs WHERE owner=? AND idempotency_key=?",
                               (hashlib.sha256(USER_TOKEN.encode()).hexdigest(), body.idempotency_key)).fetchone()
         if existing:
+            if json.loads(existing["payload"]) != body.model_dump(mode="json"):
+                raise HTTPException(409, "idempotency_key_payload_mismatch")
             return {"job_id": existing["id"], "status": existing["status"], "upload_path": f"/v1/jobs/{existing['id']}/upload"}
         active = c.execute("SELECT COUNT(*) n FROM jobs WHERE status IN ('AWAITING_UPLOAD','QUEUED','CLAIMED','RUNNING')").fetchone()["n"]
         if active >= MAX_ACTIVE:
