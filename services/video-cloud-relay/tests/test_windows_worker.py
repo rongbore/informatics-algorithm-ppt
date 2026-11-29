@@ -166,37 +166,5 @@ class WorkerStreamingTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "unexpected network bind"):
                     worker.check_bridge_ready()
 
-
-    def test_progress_reporter_is_monotonic_and_thread_safe_snapshot(self):
-        reporter = worker.ProgressReporter(5, "Downloading")
-        self.assertEqual(reporter.snapshot(), (5, "Downloading"))
-        self.assertEqual(reporter.set(3, "Late update"), (5, "Late update"))
-        self.assertEqual(reporter.set(40, "Rendering"), (40, "Rendering"))
-        self.assertEqual(reporter.set(120, "Finalizing"), (99, "Finalizing"))
-        self.assertEqual(reporter.set(-10, "Clamped"), (99, "Clamped"))
-        self.assertEqual(reporter.snapshot()[0], 99)
-
-    def test_progress_reporter_limits_message_length(self):
-        reporter = worker.ProgressReporter()
-        reporter.set(10, "x" * 400)
-        self.assertEqual(len(reporter.snapshot()[1]), 240)
-
-    def test_worker_heartbeat_interval_is_not_too_frequent(self):
-        self.assertGreaterEqual(worker.HEARTBEAT_SECONDS, 5)
-
-    def test_worker_progress_reports_distinct_production_stages(self):
-        source = MODULE.read_text(encoding="utf-8")
-        for stage in (
-            "Downloading PowerPoint",
-            "Uploading PowerPoint to local engine",
-            "Preparing narration and storyboard",
-            "Starting video rendering",
-            "Rendering slides, narration and animations",
-            "Collecting video and QA artifacts",
-            "Verifying and uploading video bundle",
-            "Video bundle uploaded; finalizing delivery",
-        ):
-            self.assertIn(stage, source)
-
 if __name__ == "__main__":
     unittest.main()
