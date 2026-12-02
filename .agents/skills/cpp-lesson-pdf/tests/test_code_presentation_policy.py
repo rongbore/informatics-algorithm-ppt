@@ -9,6 +9,19 @@ LEGACY = REPO / "skills" / "cpp-lesson-pdf"
 
 
 class CodePresentationPolicyTests(unittest.TestCase):
+    def test_cpp14_is_the_default_generation_standard(self):
+        for path in (
+            ROOT / "SKILL.md",
+            ROOT / "references/MASTER-PROMPT.md",
+            ROOT / "references/CODE-COMMENT-RULES.md",
+            ROOT / "references/QA-CHECKLIST.md",
+            LEGACY / "SKILL.md",
+            LEGACY / "references/PROMPT.md",
+        ):
+            with self.subTest(path=str(path)):
+                text = path.read_text(encoding="utf-8")
+                self.assertIn("C++14", text)
+
     def test_canonical_minted_listing_has_no_line_number_options(self):
         style = (ROOT / "templates/lesson-style.sty").read_text(encoding="utf-8")
         match = re.search(r"minted options=\{([^}]*)\}", style)
