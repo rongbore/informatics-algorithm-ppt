@@ -110,7 +110,7 @@ class ToposortTraceTests(unittest.TestCase):
         cpp = ROOT / "examples/code/toposort_demo.cpp"
         with tempfile.TemporaryDirectory() as tmp:
             executable = Path(tmp) / "topodemo"
-            subprocess.run(["g++", "-std=c++17", "-O2", str(cpp),
+            subprocess.run(["g++", "-std=c++14", "-O2", str(cpp),
                             "-o", str(executable)], check=True, capture_output=True)
             for example in self.data["cases"]:
                 with self.subTest(case=example["id"]):
