@@ -2,6 +2,7 @@ name: cpp-lesson-pdf
 version: 1.3.2
 type: agent-skill
 language: zh-CN
+cpp_standard: C++14
 entrypoint: SKILL.md
 based_on:
   reference_title: 拓扑排序课堂讲义.pdf
