@@ -49,5 +49,5 @@ python3 scripts/trace_toposort.py \
 2. 相同的有向边如果输入两次，入度也增加两次，处理时按出现次数减少。
 3. 有环时不能把部分已出队的顶点称作完整拓扑序；应输出“未处理完”及剩余入度节点。
 4. 对于图论题原有样例，要先标注来源并校验原题输入，再用脚本导出推导，不得把本构造数据标注为题库官方样例。
-5. 运行 `python3 -m unittest discover -s tests -p 'test_trace_toposort.py' -v`；测试包括实际 C++17 编译和输入/输出对照。
+5. 运行 `python3 -m unittest discover -s tests -p 'test_trace_toposort.py' -v`；测试包括实际 C++14 编译和输入/输出对照。
 6. 长表虽然可跨页，但 TikZ 图仍需在 PDF 中逐页目检节点、边、字号与分页，不得仅凭校验脚本声称视觉无误。
