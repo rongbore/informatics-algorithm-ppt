@@ -87,9 +87,9 @@ class ToposortTraceTests(unittest.TestCase):
             self.assertIn("存在有向环", content)
             self.assertIn("拓扑序不一定唯一", content)
             tex = latex.read_text(encoding="utf-8")
-            self.assertIn(r"\\begin{longtable}", tex)
+            self.assertIn(r"\begin{longtable}", tex)
             self.assertIn("1→2: 1→0", tex)
-            self.assertIn(r"\\endfirsthead", tex)
+            self.assertIn(r"\endfirsthead", tex)
             self.assertIn("存在环", tex)
 
     def test_legacy_sources_match_canonical(self):
