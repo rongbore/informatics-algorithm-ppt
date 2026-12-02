@@ -5,6 +5,10 @@ description: Generate Chinese C++ competitive programming lesson handouts as A4 
 
 # C++ Lesson PDF Skill
 
+## Default C++ standard (mandatory)
+
+All newly generated examples, classroom solutions, homework solutions and complete C++ programs use **ISO C++14** by default. Compile checks must use `g++ -std=c++14`. Do not use C++17-only syntax or library features (for example structured bindings, `if constexpr`, `std::optional`, `std::filesystem`, fold expressions or inline variables). Switch standards only when the user explicitly requests another version.
+
 ## Trigger
 Use for Chinese C++ lesson handouts, algorithm explanations, classroom exercises, and homework PDFs when the user requests this template style.
 
