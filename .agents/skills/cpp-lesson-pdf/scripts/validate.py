@@ -96,9 +96,9 @@ def check_cpp(root,errs):
         print('SKIP: g++ unavailable; example code was not checked')
         return
     src=root/'examples/code/toposort_demo.cpp'
-    cp=subprocess.run([compiler,'-std=c++17','-fsyntax-only',str(src)],capture_output=True,text=True)
+    cp=subprocess.run([compiler,'-std=c++14','-fsyntax-only',str(src)],capture_output=True,text=True)
     if cp.returncode:errs.append('C++ syntax check failed: '+cp.stderr[-600:])
-    else:print('C++ demo: g++ -std=c++17 syntax check passed')
+    else:print('C++14 demo: g++ -std=c++14 syntax check passed')
 
 def check_visual_derivation(root, errs):
     """Check that the teaching j/k transition table can be recreated."""
