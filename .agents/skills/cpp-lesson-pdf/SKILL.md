@@ -1,83 +1,122 @@
 ---
 name: cpp-lesson-pdf
-description: 依据课堂讲义和练习题 PDF，生成与《拓扑排序课堂讲义》版式一致的中文 C++ 信息学课堂、课后作业详解 PDF；包含原题保真、逐行因果分析、程序验证的状态推导表、矢量算法图、每题完整 C++ 解题代码、中文核心注释与代码编辑器语法高亮，并执行 XeLaTeX 编译及逐页质检。
+description: Generate accurate, student-facing Chinese C++ lesson handouts as clean, compact A4 PDFs. Keep only content relevant to the lesson, use balanced pagination, complete C++14 solutions, and verify every page.
 ---
 
-# cpp-lesson-pdf · Reference-calibrated v1.3.2
+# cpp-lesson-pdf · Clean Content & Compact Layout v1.4.0
 
-## C++ 标准（强制默认规则）
+## 1. Purpose and default standard
 
-- 本 Skill 新生成的全部示例代码、课堂练习题解、课后作业题解及模板示例，默认使用 **ISO C++14**。
-- 所有本地编译与示例验收统一使用 `g++ -std=c++14`；不得再以 C++17 作为默认编译标准。
-- 不使用 C++17 新增语法或库特性，例如结构化绑定、`if constexpr`、`std::optional`、`std::filesystem`、折叠表达式和内联变量。
-- 优先使用 C++11/14 已支持的常规写法；头文件可按竞赛环境使用 `<bits/stdc++.h>`，但代码语言标准仍为 C++14。
-- 用户明确要求 C++11、C++17 或其他标准时，以该次明确要求为准；若用户提供的原代码使用更高版本特性，先指出兼容性，再给出保持算法逻辑的 C++14 改写版。
+Create clear Chinese C++ teaching handouts from the user's supplied knowledge points, exercises, PDFs, and code.
 
-## 何时启用
+- Default language standard: ISO C++14. Compile with `g++ -std=c++14`.
+- Switch to another standard only when the user explicitly requests it.
+- Preserve supplied problem statements, samples, constraints, and reference-code intent. Never invent official constraints, samples, IDs, or judge results.
+- Use the user's selected `@cpp-lesson-pdf` workflow; do not add unrelated teaching material merely to make the document longer.
 
-用户要求 C++ 信息学竞赛/基础语法教学讲义、课堂练习详解、家庭作业解题分析、原有讲义 PDF 的同风格续作或排版修订时使用。用户只要求逆向提取模板或修改 Skill 时，产出模板/Skill，不擅自编造题目或生成完整新教材。
+## 2. Content relevance — highest priority
 
-## 执行前必读（按需逐层加载）
+Before writing, classify the lesson as **basic syntax**, **algorithm topic**, or **mixed**. Build a short content checklist from the user's actual request and include only items that help teach or solve that topic.
 
-1. `references/MASTER-PROMPT.md`：课程内容生成总提示词。
-2. `references/REVERSE-ENGINEERING.md`：对原 15 页 PDF 的页码级逆向证据及测量值。
-3. `references/PDF-STYLE-GUIDE.md`：版式、配色和 LaTeX 组件规范。
-4. `references/CODE-COMMENT-RULES.md`：**每题完整题解及中文核心注释强制标准**。
-5. `references/DEEP-REASONING-STEPS.md`：八步解题分析、状态语义、执行时机、循环上下界、反例论证。
-6. `references/VISUAL-DERIVATION-STANDARD.md`：按算法类型选择图形，规范初始/更新/结果三层状态表。
-7. `references/TOPOSORT-TRACE-WORKFLOW.md`：拓扑排序队列/入度逐步图表，FIFO 语义及有环反例。
-8. `references/QA-CHECKLIST.md`：编译、样例、推导数值和 PDF 逐页检验及拒收规则。
+### Always remove unless explicitly requested
 
-## 核心流程
+- Standalone cover pages, contents pages, generic learning roadmaps, generic learning objectives, author/institution/date/logo blocks.
+- Production notes such as typesetting explanations, font/color descriptions, source-file provenance, build commands, rendering details, QA logs, or template/version notes.
+- Repeated introductions, repeated conclusions, generic motivational text, unrelated extensions, and filler written only to occupy space.
+- Advanced algorithm analysis that is not part of the current lesson (for example DP state tables, graph traces, complexity sections, or eight-step proofs in a simple syntax lesson).
+- Any section that does not directly explain a requested concept, solve a requested exercise, or prevent a likely student error.
 
-### A. 阅读并核对输入
+### Basic-syntax lesson
 
-- 阅读用户全部已提供的相关知识点、源 PDF 页及代码；若 PDF 有图片/表格/图解，不能只依赖 OCR 或抽取的纯文本。
-- 逐题建立题面核对清单（题号、名称、输入、输出、样例、范围、特殊约定），禁止臆造没有提供的数据。
-- 若提供参考代码，**先分析原代码的执行逻辑与缺陷**，保留原算法和变量命名，必要的修复另行说明。
-- 原始题面、样例、已有题解出现矛盾时，注明源文件页码及冲突，不能暗中修改或宣称通过评测。
+Use only the sections that fit the supplied content, normally:
+1. Knowledge-point explanation with concise definitions, syntax, and a small meaningful example.
+2. The user's thinking questions or practical context, answered directly.
+3. Classroom exercises with concise reasoning, sample I/O where appropriate, and complete independently compilable C++14 programs.
+4. A short, topic-specific error checklist when useful.
 
-### B. 制作教学内容
+Do not force a complex algorithm lesson structure onto syntax topics. Do not add complexity analysis, state diagrams, or algorithm-specific sections unless they genuinely apply.
 
-默认分两部分：
+### Algorithm lesson
 
-- `一、知识点讲解`：情境引入 → 准确定义 → 核心规则 → 算法步骤 → 图解/状态模拟 → 关键代码模块 → 易错点 → 复杂度/拓展。
-- `二、课堂练习`：**每一道题**含题目名称与限制、题面、样例、状态定义、**八步解题步骤分析**、**有数据来源且逐格可核验的可视化推导**、代码映射、反例/边界、复杂度、完整 C++ 题解代码（核心关键注释）。
-- 对 DP、树形背包、搜索、图论中有复杂依赖的题，要求“**初始状态 → 每步动作/候选计算 → 更新结果 → 最终状态**”，不能只有最终图。必须标明不合法/不可达候选及其原因；举例数据需区分原题样例和教学示意数据。复杂步骤应给出可计算的反例验证，而非笼统说倒序更安全。
+Retain the relevant algorithm-specific analysis. Use the eight-step reasoning and visual-derivation standards only for nontrivial DP, graph, search, tree, greedy, or state-transition problems. For simple implementation exercises, use concise reasoning and a small trace only when it adds value.
 
-课后作业可使用 `一、课后作业详解`，但不得省略每题完整代码。不要仅生成概念、截图或 `<MINTED>` 占位符来冒充代码。
+## 3. Input and problem integrity
 
-### C. 根据原版式生成 PDF
+1. Inspect all relevant pages, figures, tables, samples, and supplied code; do not rely on OCR alone when visual content matters.
+2. Build an internal checklist of each supplied exercise's title, input, output, samples, constraints, and special rules.
+3. If a source omits a constraint or sample, say it was not supplied; do not fill it with invented facts.
+4. If a user asks for new teaching exercises rather than supplying problems, label them as teacher-created practice, not official contest problems.
+5. Keep the user's original algorithm and variable names where reasonable. Explain and separately identify necessary corrections.
 
-- 统一保留 A4 纵向、单栏白底、宋体、蓝/青绿/赭橙层级；采用 `templates/lesson-style.sty` 与 `templates/diagram-styles.tex`。
-- 原版的双色表格、输入输出双栏、蓝/绿/橙/红浅底说明框、无花哨封面和 TikZ 有向图按场景复用；不要全部强制铺满。
-- **使用 `tcolorbox` + `minted`** 呈现含 UTF-8 中文注释的 C++ 代码，代码文件单独存放。代码区必须保持编辑器语法高亮，但**不显示左侧/右侧行号，也不预留行号槽位**。`minted` 在某些版本首遍编译显示 `<MINTED>`；必须至少编译两遍，提取 PDF 文本检查占位符确实消失。
-- 没有 XeLaTeX 或 Pygments 时不得声称 PDF 代码已经成功渲染；可提供 `.tex` / `.cpp` 源文件并说明限制。
+## 4. Teaching and code requirements
 
-### D. 检验并交付
+- Explain the meaning of each requested operator, statement, variable, or algorithmic state accurately.
+- Use examples that are small enough for students to verify by hand.
+- For logic expressions, distinguish “and” (`&&`), “or” (`||`), and “not” (`!`); explain short-circuit evaluation only if relevant to the lesson.
+- For multi-branch statements, explain that only the first matching branch in an if/else-if chain executes; show why branch order matters when conditions overlap.
+- Explain operator precedence at the level required by the lesson. Encourage parentheses when mixed expressions may be confusing.
+- Include complete standalone C++14 programs for exercises when solutions are requested. Code must compile, include input/output, and preserve exact required output.
+- Add a small number of meaningful Chinese comments explaining intent and important decisions, not mechanical comments on every line.
+- Use `endl` when the user or lesson explicitly requires it.
+- Code blocks must have normal indentation, syntax highlighting, no line numbers, and no reserved line-number gutter.
+- Never claim online-judge acceptance unless that result was actually verified.
 
-- 运行 `scripts/build.sh` 或 `scripts/build.ps1`；执行 `scripts/validate.py --pdf output/main.pdf --check-demo-code`。
-- 对 DAG/拓扑题，运行 `python3 scripts/trace_toposort.py --markdown output/toposort-trace.md --latex output/toposort-tables.tex`，使用已验证的队列/入度状态生成分步图表。注意 FIFO 队列顺序**不等于字典序最小拓扑序**，有环时不能展示部分结果为完整排序。
-- 对涉及 DP 原地合并的示意案例，先运行 `python3 scripts/trace_dp_merge.py --markdown output/merge-trace.md` 核对每一项状态更新；其他算法也应尽可能以小脚本或人工逐格复核。只要画了状态表，就必须核对它与代码一致。
-- 在至少一种 PDF 渲染器下渲染全部页面，检查段落、标题、公式、表格、箭头、图形与代码框边界；对照原 PDF 的第 1 页（概念图/术语表）、第 5 页（双栏样例）、第 6 页（关键代码）、第 8 页（推导框）、第 14 页（图+状态表）。
-- 编译 C++ 示例并在题意明确时比对给定样例；未经在线评测不得使用“已 AC”作为事实。
-- 交付可下载 PDF 和必要时的源文件/ZIP，明确报告验证范围、异常及未验证内容。
+## 5. Compact, balanced page layout — mandatory
 
-## 优先级与边界
+### Page composition
 
-1. **用户源文件准确性 > 算法正确性 > 可见完整代码 > 清晰教学逻辑 > 视觉精度 > 压缩页数。**
-2. 中文注释必须在最终 PDF 的代码块中可见，并非仅在外部文字解释里出现。
-3. 编译成功不等于内容正确或视觉复刻成功。必须检查 PDF 文本和渲染图。
-4. 用户要求“完全一致”时报告实际测量值，并将“风格高相似”与“逐页像素级一致”明确区分。
-5. 包装中不携带用户原始 PDF、外部字体文件或密钥；保留从原 PDF 提炼的参数和可再生成示例。
+- A4 portrait, single-column, white background, approximately 18–20 mm margins.
+- Start the first page with the lesson title followed immediately by actual lesson content. Do not create a title-only cover.
+- Let content flow naturally across pages. **Do not insert a page break after every section or exercise.**
+- Insert a page break only when it improves readability, prevents a heading or code block from splitting badly, or starts a clearly new major part.
+- Keep a heading with at least the first paragraph/table row that belongs to it. Avoid orphan headings, stranded one-line paragraphs, and tiny fragments at page bottoms.
+- Keep each exercise's statement, reasoning, sample, and code together when practical. If a complete code block cannot fit, move the whole block to the next page rather than leaving a large hole above it.
+- Balance pages by placing related short sections together. Do not force every topic onto a separate page.
 
+### Density and whitespace
 
-## v1.3.2 用户明确指定的代码页排版覆盖规则（高优先级）
+- Aim for a visually balanced page with roughly 70–88% of the usable page height occupied on ordinary content pages; this is a guide, not a reason to cram text.
+- Avoid large unused lower-page areas (especially more than about one quarter of the usable height) when relevant content can be flowed forward or brought back without harming readability.
+- Do not enlarge spacing, boxes, or headings to simulate design. Use consistent, restrained spacing.
+- If a page is sparse, first remove unnecessary forced breaks and combine adjacent relevant sections. Add only genuinely useful examples or explanations; never add filler.
+- Do not compress body text or code to unreadable sizes to hit a page count. Prefer natural flow, then adjust spacing and component sizes moderately.
+- Tables should use only the columns needed. Avoid oversized cells, unnecessary row padding, and wide empty columns.
+- Use callout boxes sparingly: reserve them for a key rule, a real misconception, or an important boundary case.
 
-以下规则优先于历史参考 PDF 的原始样式测量，所有新生成讲义默认遵守：
+### Visual system
 
-1. **彻底删除“排版说明”板块**：最终面向学生的 PDF 不得出现标题为“排版说明”的说明框，也不得出现解释源码如何引入、代码颜色如何显示、代码是否与本地测试同源、PDF 如何渲染等制作过程元说明。代码标题后直接进入代码框，不插入此类说明段/说明框。
-2. **C++ 代码不显示行号**：代码框左侧和右侧均不得显示 1、2、3……行号；不得启用 minted 的 `linenos`，不得启用 listings 的 `numbers=left/right`，不得保留空白行号槽或数字 gutter。
-3. **保留代码可读性**：继续保留白底浅灰蓝边框、等宽字体、正常缩进、C++ 关键字/类型蓝色、中文核心注释绿色、字符串暖色；只移除行号及其占位宽度，不改变代码本身。
-4. **验收**：PDF 文本检查不得出现“排版说明”；样式源文件检查不得出现启用行号的选项；逐页检查代码左侧无编号、无残留空白 gutter。
-5. 如果用户明确要求在某份讲义中保留制作说明或行号，以该次明确要求为准；否则默认禁用。
+- A4 portrait, white background, Song-style Chinese font.
+- Main/section blue `#22598D`; subsection teal `#18766E`; analysis accent orange `#B4661D`.
+- Main title about 23–24 pt; section about 14 pt; subsection about 12 pt; body about 10.5–11 pt; code about 8.5–9 pt where it fits.
+- Use restrained pale blue/teal/orange/red boxes and thin table rules. Avoid decorative graphics that do not explain the lesson.
+- C++ code uses a white bordered editor-style block, syntax colors, Chinese comments, and no line numbers or gutter.
+- Do not include a “排版说明” section or any production-related explanation in the student PDF.
+
+## 6. Build and quality assurance
+
+1. Compile every complete C++14 program with `g++ -std=c++14 -Wall -Wextra`; run supplied samples or clearly labelled teacher-created tests.
+2. Build the PDF using the available XeLaTeX workflow and compile at least twice when minted is used.
+3. Extract PDF text and check that all requested topics, exercises, complete code, and Chinese comments are present; reject placeholders such as `<MINTED>`.
+4. Render **every page** to images and inspect the actual layout, not only the text extraction.
+5. Check page count, A4 dimensions, font availability, clipped text, overlapping tables, code overflow, orphan headings, blank pages, and large empty areas.
+6. If a page is sparse, fix the flow/layout and rebuild. Do not report completion until the revised PDF has been checked again.
+7. Report only useful validation facts: page count, code compilation/sample status, and any unresolved limitation. Keep build logs and production notes out of the student PDF.
+
+## 7. Conditional advanced workflows
+
+Load only when relevant:
+- `references/DEEP-REASONING-STEPS.md` and `references/VISUAL-DERIVATION-STANDARD.md`: nontrivial algorithm exercises.
+- `references/TOPOSORT-TRACE-WORKFLOW.md` and `scripts/trace_toposort.py`: topological sorting.
+- `scripts/trace_dp_merge.py`: in-place tree-knapsack merge examples where the script's assumptions apply.
+- `references/CODE-COMMENT-RULES.md`: detailed code-comment standards.
+- `references/QA-CHECKLIST.md`: final QA.
+
+Do not load or apply a specialist workflow to a basic syntax lesson when it does not apply.
+
+## 8. User-specific output constraints
+
+- Remove “排版说明” and all other production meta-content from the final student PDF.
+- Code has no line numbers and no empty numbering gutter on either side.
+- Prefer concise, direct student-facing prose.
+- Preserve the requested C++ standard and output formatting.
+- Deliver the PDF and, when the skill itself was modified, the updated skill files or installable package.
