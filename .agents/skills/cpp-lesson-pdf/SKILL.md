@@ -3,7 +3,7 @@ name: cpp-lesson-pdf
 description: Generate accurate, student-facing Chinese C++ lesson handouts as clean, compact A4 PDFs. Keep only content relevant to the lesson, use balanced pagination, complete C++14 solutions, and verify every page.
 ---
 
-# cpp-lesson-pdf · Clean Content & Compact Layout v1.4.0
+# cpp-lesson-pdf · Clean Content & Compact Layout v1.4.1
 
 ## 1. Purpose and default standard
 
@@ -115,8 +115,8 @@ Do not load or apply a specialist workflow to a basic syntax lesson when it does
 
 ## 8. User-specific output constraints
 
-- Remove “排版说明” and all other production meta-content from the final student PDF.
-- Code has no line numbers and no empty numbering gutter on either side.
+- 最终学生 PDF 不显示“排版说明”板块，也不显示任何制作过程元说明。
+- C++ 代码不显示行号，左侧不保留编号栏或空白 gutter；代码标题后直接进入代码框。
 - Prefer concise, direct student-facing prose.
 - Preserve the requested C++ standard and output formatting.
 - Deliver the PDF and, when the skill itself was modified, the updated skill files or installable package.
